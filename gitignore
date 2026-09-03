@@ -1,0 +1,29 @@
+# Dados de entrada (grandes, publicos, ou especificos do dataset --
+# documentar no README como obter, nao versionar)
+data/input/reference/*
+data/input/ms_raw/*
+!data/input/reference/.gitkeep
+!data/input/ms_raw/.gitkeep
+
+# Saidas do pipeline (regeneraveis a partir do Snakefile + dados de entrada)
+results/
+
+# Ferramentas de terceiros baixadas/clonadas manualmente
+tools/MiPepid/
+tools/ThermoRawFileParser/
+
+# Cache e metadados internos do Snakemake
+.snakemake/
+
+# Ambientes conda/micromamba materializados
+envs/*/
+
+# Arquivos temporarios do sistema
+*.log
+*.tmp
+__pycache__/
+*.pyc
+
+# Configuracao local especifica de cada execucao (opcional -- descomente
+# se decidir versionar so um config.example.yaml e manter o real fora)
+# config.yaml

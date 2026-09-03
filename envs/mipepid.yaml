@@ -1,0 +1,19 @@
+name: mipepid_env
+channels:
+  - conda-forge
+dependencies:
+  # scikit-learn=0.22 (build conda-forge) so existe para python 3.6, 3.7
+  # ou 3.8 -- confirmado pelo proprio solver do conda (LibMambaUnsatisfiableError
+  # ao tentar com 3.9). 3.8 e a opcao mais recente compativel.
+  - python=3.8
+  # numpy fixado abaixo de 1.22: scikit-learn=0.22 (lançado em 2019/2020)
+  # usa internamente APIs do numpy que foram removidas em versões recentes
+  # (ex: np.float, removido a partir do numpy>=1.24). Sem esse pin, o
+  # solver pode trazer um numpy muito novo e quebrar o carregamento do
+  # model.pkl do MiPepid (que foi serializado com essa versao antiga do
+  # scikit-learn via pickle -- pickle e sensivel a versao).
+  - numpy<1.22
+  - scikit-learn=0.22
+  - biopython
+  - pandas
+  - pip

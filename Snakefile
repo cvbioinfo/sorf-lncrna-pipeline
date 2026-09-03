@@ -1,0 +1,464 @@
+import os
+import math
+
+configfile: "config.yaml"
+
+# Listas de bibliotecas a partir do config
+BIOTIC_SAMPLES = config["rnaseq"]["biotic"]
+ABIOTIC_SAMPLES = config["rnaseq"]["abiotic"]
+ALL_SAMPLES = BIOTIC_SAMPLES + ABIOTIC_SAMPLES
+MS_FRACTIONS = config["ms_fractions"]
+
+# ==========================================
+# genomeSAindexNbases calculado dinamicamente
+# ==========================================
+# O default do STAR (14) so e adequado para genomas grandes (tipo humano).
+# Para generalizar entre especies com genomas de tamanhos muito diferentes,
+# calculamos o valor recomendado pela formula do proprio STAR:
+#   min(14, log2(tamanho_genoma)/2 - 1)
+# O genome_fasta e um input externo (fornecido pelo usuario via config),
+# entao ja existe em disco no momento em que o Snakefile e parseado --
+# por isso e seguro ler o arquivo aqui fora de qualquer regra.
+def compute_genome_sa_index_nbases(fasta_path):
+    total_len = 0
+    with open(fasta_path) as f:
+        for line in f:
+            if not line.startswith(">"):
+                total_len += len(line.strip())
+    if total_len == 0:
+        return 11  # fallback conservador, nao deveria acontecer
+    return min(14, int(math.log2(total_len) / 2 - 1))
+
+GENOME_SA_INDEX_NBASES = compute_genome_sa_index_nbases(config["genome_fasta"])
+SJDB_OVERHANG = config["read_length"] - 1
+
+# ==========================================
+# REGRA ALVO (TARGET)
+# ==========================================
+rule all:
+    input:
+        "results/07_ms_validation/percolator_filtered.tsv"
+
+# ==========================================
+# MODULO 1: REFERENCIA
+# ==========================================
+rule split_genome:
+    input:
+        fasta=config["genome_fasta"]
+    output:
+        fasta="results/00_reference/split_no_N/genome_split_no_N.fa",
+        mapping="results/00_reference/split_no_N/coordinate_mapping.tsv"
+    params:
+        out_dir="results/00_reference/split_no_N"
+    shell:
+        "python3 scripts/split_genome_by_gaps.py {input.fasta} {params.out_dir}"
+
+rule revcomp_genome:
+    input:
+        fasta=rules.split_genome.output.fasta
+    output:
+        revcomp="results/00_reference/split_no_N/genome_split_no_N_revcomp.fa"
+    shell:
+        "python3 scripts/generate_revcomp_fasta.py {input.fasta} {output.revcomp}"
+
+# ==========================================
+# MODULO 2: PREDICAO E FILTRAGEM
+# ==========================================
+rule run_mipepid_sense:
+    input:
+        fasta=rules.split_genome.output.fasta
+    output:
+        csv="results/01_prediction/mipepid/mipepid_sense.csv"
+    conda: "envs/mipepid.yaml"
+    shell:
+        # ATENCAO 1: mipepid.py NAO usa flags -i/-o, e posicional puro
+        # (sys.argv[1] = input, sys.argv[2] = output).
+        # ATENCAO 2: internamente, ML.py carrega o modelo via caminho
+        # relativo ("./src/model/model.pkl"), relativo ao DIRETORIO DE
+        # TRABALHO no momento da execucao -- nao ao local do script. Por
+        # isso e obrigatorio dar "cd" para tools/MiPepid/ antes de rodar;
+        # sem isso o script procura o modelo a partir da raiz do projeto
+        # e falha com FileNotFoundError. Os caminhos de entrada/saida
+        # precisam virar absolutos ANTES do cd, senao quebram depois.
+        """
+        IN_ABS=$(readlink -f {input.fasta})
+        OUT_ABS=$(readlink -f {output.csv})
+        cd tools/MiPepid
+        python3 src/mipepid.py "$IN_ABS" "$OUT_ABS"
+        """
+
+rule run_mipepid_revcomp:
+    input:
+        fasta=rules.revcomp_genome.output.revcomp
+    output:
+        csv="results/01_prediction/mipepid/mipepid_revcomp.csv"
+    conda: "envs/mipepid.yaml"
+    shell:
+        """
+        IN_ABS=$(readlink -f {input.fasta})
+        OUT_ABS=$(readlink -f {output.csv})
+        cd tools/MiPepid
+        python3 src/mipepid.py "$IN_ABS" "$OUT_ABS"
+        """
+
+rule convert_mipepid_coords:
+    input:
+        sense=rules.run_mipepid_sense.output.csv,
+        revcomp=rules.run_mipepid_revcomp.output.csv,
+        mapping=rules.split_genome.output.mapping
+    output:
+        bed="results/02_coordinates/mipepid_genomic.bed"
+    shell:
+        """
+        python3 scripts/convert_mipepid_coords.py \
+            --sense-csv {input.sense} \
+            --revcomp-csv {input.revcomp} \
+            --mapping {input.mapping} \
+            --output {output.bed}
+        """
+
+rule filter_sorfs_length:
+    input:
+        bed=rules.convert_mipepid_coords.output.bed
+    output:
+        bed="results/03_consensus/mipepid_filtered_length.bed"
+    params:
+        min_aa=config["min_aa_length"],
+        max_aa=config["max_aa_length"]
+    shell:
+        """
+        python3 scripts/filter_sorfs_by_length.py {input.bed} {output.bed} \
+            --min-aa {params.min_aa} --max-aa {params.max_aa} \
+            --classification coding
+        """
+
+rule filter_lncrna:
+    input:
+        bed=rules.filter_sorfs_length.output.bed,
+        gff=config["annotation_gff"]
+    output:
+        bed="results/03_consensus/sorfs_final_lncrna.bed"
+    conda: "envs/bioinfo.yaml"
+    params:
+        temp_gff=temp("results/03_consensus/temp_lncrna.gff3")
+    shell:
+        """
+        awk -F'\\t' '$3 == "lnc_RNA"' {input.gff} > {params.temp_gff}
+        bedtools intersect -a {input.bed} -b {params.temp_gff} -s -wa -u > {output.bed}
+        rm -f {params.temp_gff}
+        """
+
+# ==========================================
+# MODULO 3: TRANSCRIPTOMICA
+# ==========================================
+rule star_index:
+    input:
+        fasta=config["genome_fasta"],
+        gff=config["annotation_gff"]
+    output:
+        directory("results/00_reference/star_index")
+    conda: "envs/bioinfo.yaml"
+    params:
+        sa_index=GENOME_SA_INDEX_NBASES,
+        overhang=SJDB_OVERHANG,
+        threads=config.get("threads", 4)
+    shell:
+        """
+        mkdir -p {output}
+        STAR --runMode genomeGenerate --genomeDir {output} \
+             --genomeFastaFiles {input.fasta} --sjdbGTFfile {input.gff} \
+             --sjdbGTFtagExonParentTranscript Parent \
+             --sjdbGTFtagExonParentGene gene \
+             --sjdbOverhang {params.overhang} \
+             --genomeSAindexNbases {params.sa_index} \
+             --runThreadN {params.threads}
+        """
+
+rule download_and_align_rnaseq:
+    input:
+        index=rules.star_index.output
+    output:
+        bam="results/04_rnaseq/alignment/{sample}_Aligned.sortedByCoord.out.bam",
+        # marcador de layout (paired/single), escrito na fonte da verdade
+        # (aqui, onde sabemos com certeza o que foi baixado) -- consumido
+        # depois pela regra featurecounts_single_sample para decidir se
+        # usa -p --countReadPairs ou nao.
+        layout="results/04_rnaseq/alignment/{sample}.layout"
+    conda: "envs/bioinfo.yaml"
+    resources:
+        # limita a 1 download simultaneo, independente de --cores. O
+        # sra-tools/fasterq-dump pode falhar com "Failed to call external
+        # services" quando varias instancias tentam resolver/baixar ao
+        # mesmo tempo (contencao no servico de resolucao do NCBI) --
+        # serializar so essa etapa evita o problema sem sacrificar
+        # paralelismo nas demais regras (STAR, MiPepid, etc. continuam
+        # livres para rodar em paralelo normalmente).
+        sra_download=1
+    params:
+        prefix="results/04_rnaseq/alignment/{sample}_",
+        fastq_dir="results/04_rnaseq/fastq/",
+        threads=config.get("threads", 4)
+    shell:
+        """
+        # Passo 1: prefetch primeiro, SEMPRE. O fasterq-dump sozinho tenta
+        # negociar streaming remoto direto contra o servidor, caminho de
+        # codigo que se mostrou instavel (erro generico "Failed to call
+        # external services" mesmo com rede/DNS/config OK). O prefetch usa
+        # um caminho mais robusto para buscar o .sra e cacheia localmente;
+        # depois disso, o fasterq-dump so processa o arquivo already-local,
+        # que e trivial e confiavel. Essa e a mesma sequencia usada com
+        # sucesso na configuracao manual original do pipeline -- nunca
+        # rodamos fasterq-dump sozinho, sempre precedido de prefetch.
+        prefetch {wildcards.sample}
+
+        # --split-files, segundo a doc oficial do sra-tools:
+        #   - spots com 2 reads (paired-end) -> SAMPLE_1.fastq + SAMPLE_2.fastq
+        #   - reads sem par (single-end)      -> SAMPLE.fastq (SEM sufixo)
+        # Deteccao automatica: roda o download, depois checa qual dos dois
+        # padroes de arquivo foi realmente gerado, e monta o comando do
+        # STAR de acordo -- evita ter que declarar de antemao, no config,
+        # se cada biblioteca e paired ou single, e funciona mesmo com
+        # datasets mistos.
+        # NOTA: fasterq-dump nao suporta -X/-N (confirmado pela doc oficial
+        # do sra-tools) -- baixa sempre o accession completo, sem opcao de
+        # subsample nativo.
+        fasterq-dump {wildcards.sample} \
+            --split-files -O {params.fastq_dir}
+
+        R1={params.fastq_dir}{wildcards.sample}_1.fastq
+        R2={params.fastq_dir}{wildcards.sample}_2.fastq
+        SE={params.fastq_dir}{wildcards.sample}.fastq
+
+        if [ -f "$R2" ]; then
+            echo "Biblioteca {wildcards.sample}: paired-end detectado."
+            echo "paired" > {output.layout}
+            STAR --genomeDir {input.index} \
+                 --readFilesIn "$R1" "$R2" \
+                 --outFileNamePrefix {params.prefix} \
+                 --outSAMtype BAM SortedByCoordinate \
+                 --twopassMode Basic \
+                 --runThreadN {params.threads}
+        elif [ -f "$SE" ]; then
+            echo "Biblioteca {wildcards.sample}: single-end detectado."
+            echo "single" > {output.layout}
+            STAR --genomeDir {input.index} \
+                 --readFilesIn "$SE" \
+                 --outFileNamePrefix {params.prefix} \
+                 --outSAMtype BAM SortedByCoordinate \
+                 --twopassMode Basic \
+                 --runThreadN {params.threads}
+        else
+            echo "ERRO: nenhum FASTQ reconhecido para {wildcards.sample} (nem paired, nem single-end)." >&2
+            exit 1
+        fi
+
+        rm -f "$R1" "$R2" "$SE"
+        """
+
+rule bed_to_saf:
+    input:
+        bed=rules.filter_lncrna.output.bed
+    output:
+        saf="results/05_quantification/sorfs.saf"
+    shell:
+        "python3 scripts/bed_to_saf.py {input.bed} {output.saf}"
+
+rule featurecounts_single_sample:
+    # Roda por BIBLIOTECA INDIVIDUAL, nao por grupo, porque a flag -p
+    # --countReadPairs so faz sentido para BAMs paired-end -- aplicar ela
+    # a um BAM single-end (dentro de uma chamada com varios BAMs juntos,
+    # como era antes) descartaria ou contaria errado os reads dessa
+    # biblioteca. Decide a flag lendo o marcador .layout gravado durante
+    # o alinhamento (fonte da verdade sobre o que foi de fato baixado).
+    input:
+        bam="results/04_rnaseq/alignment/{sample}_Aligned.sortedByCoord.out.bam",
+        layout="results/04_rnaseq/alignment/{sample}.layout",
+        saf=rules.bed_to_saf.output.saf
+    output:
+        counts="results/05_quantification/per_sample/{sample}_counts.txt"
+    conda: "envs/bioinfo.yaml"
+    params:
+        threads=config.get("threads", 4)
+    shell:
+        """
+        LAYOUT=$(cat {input.layout})
+        if [ "$LAYOUT" = "paired" ]; then
+            PFLAG="-p --countReadPairs"
+        else
+            PFLAG=""
+        fi
+        # -s 0: unstranded -- confirmado empiricamente no piloto (cacau);
+        # se rodar especie/dataset novo, vale reconfirmar com teste de
+        # strandedness antes de assumir esse valor por padrao.
+        # -O: obrigatorio dado quanto as sORFs candidatas se sobrepoem.
+        featureCounts -F SAF -a {input.saf} -o {output.counts} \
+            -s 0 -O $PFLAG -T {params.threads} {input.bam}
+        """
+
+rule featurecounts_biotic:
+    input:
+        counts=expand("results/05_quantification/per_sample/{sample}_counts.txt", sample=BIOTIC_SAMPLES)
+    output:
+        counts="results/05_quantification/biotic_counts.txt"
+    params:
+        entries=lambda wc, input: [f"{s}:{f}" for s, f in zip(BIOTIC_SAMPLES, input.counts)]
+    shell:
+        "python3 scripts/merge_counts.py {output.counts} {params.entries}"
+
+rule featurecounts_abiotic:
+    input:
+        counts=expand("results/05_quantification/per_sample/{sample}_counts.txt", sample=ABIOTIC_SAMPLES)
+    output:
+        counts="results/05_quantification/abiotic_counts.txt"
+    params:
+        entries=lambda wc, input: [f"{s}:{f}" for s, f in zip(ABIOTIC_SAMPLES, input.counts)]
+    shell:
+        "python3 scripts/merge_counts.py {output.counts} {params.entries}"
+
+rule compute_tpm_biotic:
+    input:
+        counts=rules.featurecounts_biotic.output.counts
+    output:
+        tsv="results/05_quantification/biotic_tpm_filtered.tsv"
+    params:
+        tpm=config["tpm_threshold"],
+        libs=config["min_libraries"]
+    shell:
+        "python3 scripts/compute_tpm_and_filter_streaming.py {input.counts} {output.tsv} "
+        "--tpm-threshold {params.tpm} --min-libraries {params.libs}"
+
+rule compute_tpm_abiotic:
+    input:
+        counts=rules.featurecounts_abiotic.output.counts
+    output:
+        tsv="results/05_quantification/abiotic_tpm_filtered.tsv"
+    params:
+        tpm=config["tpm_threshold"],
+        libs=config["min_libraries"]
+    shell:
+        "python3 scripts/compute_tpm_and_filter_streaming.py {input.counts} {output.tsv} "
+        "--tpm-threshold {params.tpm} --min-libraries {params.libs}"
+
+rule intersect_conditions:
+    input:
+        biotic=rules.compute_tpm_biotic.output.tsv,
+        abiotic=rules.compute_tpm_abiotic.output.tsv
+    output:
+        report="results/06_results/sorfs_final_report.tsv"
+    shell:
+        "python3 scripts/intersect_biotic_abiotic.py {input.biotic} {input.abiotic} {output.report}"
+
+# ==========================================
+# MODULO 4: PROTEOGENOMICA
+# ==========================================
+rule translate_sorfs:
+    input:
+        report=rules.intersect_conditions.output.report,
+        # usa o BED ja filtrado por lncRNA+fita (menor e mais rapido),
+        # nao o BED bruto de convert_mipepid_coords -- os sorf_id sao os
+        # mesmos, entao o resultado e identico, mas ler 55 mil linhas em
+        # vez de 12,7 milhoes evita trabalho desnecessario.
+        bed=rules.filter_lncrna.output.bed,
+        fasta=config["genome_fasta"]
+    output:
+        faa="results/07_ms_validation/sorfs_translated.faa"
+    conda: "envs/bioinfo.yaml"
+    shell:
+        "python3 scripts/translate_validated_sorfs.py {input.report} {input.bed} {input.fasta} {output.faa}"
+
+rule build_target_db:
+    input:
+        sorfs=rules.translate_sorfs.output.faa,
+        canonical=config["proteome_fasta"]
+    output:
+        db="results/07_ms_validation/target_database.fasta",
+        report="results/07_ms_validation/collision_report.tsv"
+    shell:
+        # Gera so o banco ALVO (sORF_ + CANONICAL_), sem decoys -- o Comet
+        # gera os decoys internamente (decoy_search=1), evitando reinventar
+        # a geracao de decoy e mantendo consistencia com o decoy_prefix
+        # usado depois no crux make-pin.
+        "python3 scripts/build_target_database.py {input.sorfs} {input.canonical} {output.db} {output.report}"
+
+rule generate_comet_params:
+    input:
+        db=rules.build_target_db.output.db
+    output:
+        params="results/07_ms_validation/comet.params"
+    conda: "envs/ms.yaml"
+    shell:
+        """
+        DB_ABS=$(readlink -f {input.db})
+        mkdir -p results/07_ms_validation
+        cd results/07_ms_validation
+
+        comet.exe -p
+
+        # Versoes diferentes do Comet nomeiam o template gerado como
+        # comet.params.new ou comet.params -- lida com os dois casos.
+        GENERATED=$(ls comet.params.new comet.params 2>/dev/null | head -1)
+
+        sed -i "s|^database_name = .*|database_name = $DB_ABS|" "$GENERATED"
+        sed -i "s|^decoy_search = 0.*|decoy_search = 1                       # decoy nativo, gerado pelo pipeline|" "$GENERATED"
+        sed -i "s|^clip_nterm_methionine = 0.*|clip_nterm_methionine = 1              # considera perda de Met N-terminal|" "$GENERATED"
+
+        mv "$GENERATED" comet.params
+        cd - > /dev/null
+        """
+
+rule convert_raw_to_mzml:
+    input:
+        raw=lambda wc: config["ms_raw_files"][wc.frac]
+    output:
+        mzml="results/07_ms_validation/mzml/{frac}.mzML"
+    conda: "envs/ms.yaml"  # precisa do mono instalado no sistema (fora do conda)
+    shell:
+        "mono tools/ThermoRawFileParser/ThermoRawFileParser.exe "
+        "-i={input.raw} -o=results/07_ms_validation/mzml/ -f=2"
+
+rule comet_search:
+    input:
+        mzmls=expand("results/07_ms_validation/mzml/{frac}.mzML", frac=MS_FRACTIONS),
+        params_file=rules.generate_comet_params.output.params
+    output:
+        pepxmls=expand("results/07_ms_validation/mzml/{frac}.pep.xml", frac=MS_FRACTIONS)
+    conda: "envs/ms.yaml"
+    shell:
+        # -P colado ao caminho, sem espaco -- com espaco o Comet ignora
+        # o parametro e tenta abrir "comet.params" (nome padrao) direto.
+        "comet.exe -P{input.params_file} {input.mzmls}"
+
+rule make_pin:
+    input:
+        pepxmls=rules.comet_search.output.pepxmls
+    output:
+        pin="results/07_ms_validation/percolator/make-pin.pin"
+    conda: "envs/ms.yaml"
+    params:
+        outdir="results/07_ms_validation/percolator"
+    shell:
+        "crux make-pin --decoy-prefix DECOY_ --output-dir {params.outdir} {input.pepxmls}"
+
+rule run_percolator:
+    input:
+        pin=rules.make_pin.output.pin
+    output:
+        targets="results/07_ms_validation/percolator/percolator.target.peptides.txt"
+    conda: "envs/ms.yaml"
+    params:
+        outdir="results/07_ms_validation/percolator"
+    shell:
+        "crux percolator --decoy-prefix DECOY_ --output-dir {params.outdir} {input.pin}"
+
+rule filter_percolator:
+    input:
+        percolator=rules.run_percolator.output.targets
+    output:
+        tsv="results/07_ms_validation/percolator_filtered.tsv"
+    params:
+        # 0.01 = criterio rigoroso pre-registrado; 0.05 = exploratorio.
+        # Ver scripts/filter_percolator_sorfs.py para o relatorio duplo.
+        qval=config.get("ms_qvalue_threshold", 0.01)
+    shell:
+        "python3 scripts/filter_percolator_sorfs.py {input.percolator} {output.tsv} "
+        "--q-value-threshold {params.qval}"

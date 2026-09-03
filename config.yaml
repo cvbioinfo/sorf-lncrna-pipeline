@@ -1,0 +1,49 @@
+# ==========================================
+# Configuracoes do Pipeline de sORFs (Teste)
+# ==========================================
+
+# 1. Referencia
+genome_fasta: "data/input/reference/genoma.fna"
+annotation_gff: "data/input/reference/annotation.gff3"
+proteome_fasta: "data/input/reference/protein.faa"
+
+# 2. Parametros de Filtro
+min_aa_length: 3
+max_aa_length: 100
+tpm_threshold: 1.0
+min_libraries: 1  # Ajustado para 1 para rodar o teste com amostras reduzidas -- usar >=3 em analise real
+
+# 3. Parametros de alinhamento (STAR)
+read_length: 150  # comprimento do read; sjdbOverhang = read_length - 1
+threads: 4
+
+# Numero de reads para subsample rapido via fasterq-dump -X.
+# Deixe como null (ou remova a linha) para baixar a biblioteca inteira
+# em uma analise real -- este valor so existe para acelerar testes.
+test_subsample_reads: 10000
+
+# 4. Dados de Transcriptomica (Acessos SRA, sempre paired-end)
+rnaseq:
+  biotic:
+    - "SRR17587548"  # Biblioteca de teste 1
+  abiotic:
+    - "ERR3665549"  # Biblioteca de teste 2
+
+# 5. Dados de Espectrometria de Massas
+# Cada fracao listada aqui precisa ter uma entrada correspondente em
+# ms_raw_files apontando pro caminho real do .raw -- o nome da fracao
+# (chave) e o que aparece nos arquivos de saida (.mzML, .pep.xml, etc.)
+ms_fractions:
+  - "fracao_1"
+  - "fracao_2"
+
+ms_raw_files:
+  fracao_1: "data/input/ms_raw/Watersolublefraction.raw"
+  fracao_2: "data/input/ms_raw/Saltsolublefraction.raw"
+
+# Threshold de q-value para o filtro final do Percolator.
+# 0.01 = criterio rigoroso (padrao cientifico pre-registrado)
+# 0.05 = criterio exploratorio (gera mais candidatas, confianca menor --
+#        usar quando o objetivo e priorizar candidatas para sintese e
+#        validacao in vitro posterior, nao afirmar validacao estatistica)
+ms_qvalue_threshold: 0.05

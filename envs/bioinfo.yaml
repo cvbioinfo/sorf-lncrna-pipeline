@@ -1,0 +1,13 @@
+name: bioinfo
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10
+  - star
+  - subread
+  - bedtools
+  - biopython>=1.80
+  - pandas
+  - sra-tools
+  - gawk

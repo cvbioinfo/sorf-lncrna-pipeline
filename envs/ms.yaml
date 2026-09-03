@@ -1,0 +1,8 @@
+name: ms_env
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10
+  - comet-ms
+  - crux-toolkit

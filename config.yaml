@@ -16,7 +16,8 @@ min_libraries: 1  # Ajustado para 1 para rodar o teste com amostras reduzidas --
 # 3. Parametros de alinhamento (STAR)
 read_length: 150  # comprimento do read; sjdbOverhang = read_length - 1
 threads: 4
-
+sra_cache_dir: "/home/caio/sra_cache"
+cleanup_sra: true
 # Numero de reads para subsample rapido via fasterq-dump -X.
 # Deixe como null (ou remova a linha) para baixar a biblioteca inteira
 # em uma analise real -- este valor so existe para acelerar testes.

@@ -197,7 +197,9 @@ rule download_and_align_rnaseq:
     threads: config.get("threads", 4)
     params:
         prefix="results/04_rnaseq/alignment/{sample}_",
-        fastq_dir="results/04_rnaseq/fastq/"
+        fastq_dir="results/04_rnaseq/fastq/",
+        sra_cache_dir=config["sra_cache_dir"],
+        cleanup_sra=config["cleanup_sra"]
     shell:
         """
         # Passo 1: prefetch primeiro, SEMPRE. O fasterq-dump sozinho tenta
@@ -209,7 +211,7 @@ rule download_and_align_rnaseq:
         # que e trivial e confiavel. Essa e a mesma sequencia usada com
         # sucesso na configuracao manual original do pipeline -- nunca
         # rodamos fasterq-dump sozinho, sempre precedido de prefetch.
-        prefetch {wildcards.sample}
+        prefetch {wildcards.sample} -O {params.sra_cache_dir}
 
         # --split-files, segundo a doc oficial do sra-tools:
         #   - spots com 2 reads (paired-end) -> SAMPLE_1.fastq + SAMPLE_2.fastq
@@ -222,7 +224,7 @@ rule download_and_align_rnaseq:
         # NOTA: fasterq-dump nao suporta -X/-N (confirmado pela doc oficial
         # do sra-tools) -- baixa sempre o accession completo, sem opcao de
         # subsample nativo.
-        fasterq-dump {wildcards.sample} \
+        fasterq-dump {params.sra_cache_dir}/{wildcards.sample}/{wildcards.sample}.sra \
             --split-files -O {params.fastq_dir}
 
         R1={params.fastq_dir}{wildcards.sample}_1.fastq
@@ -253,6 +255,11 @@ rule download_and_align_rnaseq:
         fi
 
         rm -f "$R1" "$R2" "$SE"
+
+        if [ "{params.cleanup_sra}" = "True" ]; then
+            rm -f "{params.sra_cache_dir}/{wildcards.sample}/{wildcards.sample}.sra"
+            rmdir "{params.sra_cache_dir}/{wildcards.sample}" 2>/dev/null || true
+        fi
         """
 
 rule bed_to_saf:

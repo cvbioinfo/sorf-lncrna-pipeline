@@ -194,10 +194,10 @@ rule download_and_align_rnaseq:
         # paralelismo nas demais regras (STAR, MiPepid, etc. continuam
         # livres para rodar em paralelo normalmente).
         sra_download=1
+    threads: config.get("threads", 4)
     params:
         prefix="results/04_rnaseq/alignment/{sample}_",
-        fastq_dir="results/04_rnaseq/fastq/",
-        threads=config.get("threads", 4)
+        fastq_dir="results/04_rnaseq/fastq/"
     shell:
         """
         # Passo 1: prefetch primeiro, SEMPRE. O fasterq-dump sozinho tenta
@@ -237,7 +237,7 @@ rule download_and_align_rnaseq:
                  --outFileNamePrefix {params.prefix} \
                  --outSAMtype BAM SortedByCoordinate \
                  --twopassMode Basic \
-                 --runThreadN {params.threads}
+                 --runThreadN {threads}
         elif [ -f "$SE" ]; then
             echo "Biblioteca {wildcards.sample}: single-end detectado."
             echo "single" > {output.layout}
@@ -246,7 +246,7 @@ rule download_and_align_rnaseq:
                  --outFileNamePrefix {params.prefix} \
                  --outSAMtype BAM SortedByCoordinate \
                  --twopassMode Basic \
-                 --runThreadN {params.threads}
+                 --runThreadN {threads}
         else
             echo "ERRO: nenhum FASTQ reconhecido para {wildcards.sample} (nem paired, nem single-end)." >&2
             exit 1

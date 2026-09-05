@@ -309,13 +309,7 @@ rule bed_to_saf:
     shell:
         "python3 scripts/bed_to_saf.py {input.bed} {output.saf}"
 
-rule featurecounts_single_sample:
-    # Roda por BIBLIOTECA INDIVIDUAL, nao por grupo, porque a flag -p
-    # --countReadPairs so faz sentido para BAMs paired-end -- aplicar ela
-    # a um BAM single-end (dentro de uma chamada com varios BAMs juntos,
-    # como era antes) descartaria ou contaria errado os reads dessa
-    # biblioteca. Decide a flag lendo o marcador .layout gravado durante
-    # o alinhamento (fonte da verdade sobre o que foi de fato baixado).
+rule featurecounts_sample:
     input:
         bam="results/04_rnaseq/alignment/{sample}_Aligned.sortedByCoord.out.bam",
         layout="results/04_rnaseq/alignment/{sample}.layout",
@@ -324,7 +318,8 @@ rule featurecounts_single_sample:
         counts="results/05_quantification/per_sample/{sample}_counts.txt"
     conda: "envs/bioinfo.yaml"
     params:
-        threads=config.get("threads", 4)
+        threads=config.get("threads", 4),
+        strandedness=config["featurecounts_strandedness"]
     shell:
         """
         LAYOUT=$(cat {input.layout})
@@ -333,12 +328,15 @@ rule featurecounts_single_sample:
         else
             PFLAG=""
         fi
-        # -s 0: unstranded -- confirmado empiricamente no piloto (cacau);
-        # se rodar especie/dataset novo, vale reconfirmar com teste de
-        # strandedness antes de assumir esse valor por padrao.
-        # -O: obrigatorio dado quanto as sORFs candidatas se sobrepoem.
+
+        # strandedness configuravel:
+        # 0 = unstranded
+        # 1 = stranded
+        # 2 = reversely stranded
+        # O piloto de cacau foi validado com 0.
+        # -O: necessario porque sORFs candidatas podem se sobrepor.
         featureCounts -F SAF -a {input.saf} -o {output.counts} \
-            -s 0 -O $PFLAG -T {params.threads} {input.bam}
+            -s {params.strandedness} -O $PFLAG -T {params.threads} {input.bam}
         """
 
 rule featurecounts_biotic:

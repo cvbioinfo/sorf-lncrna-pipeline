@@ -4,5 +4,5 @@ channels:
   - bioconda
 dependencies:
   - python=3.10
-  - comet-ms
-  - crux-toolkit
+  - comet-ms=2026011
+  - crux-toolkit=4.2

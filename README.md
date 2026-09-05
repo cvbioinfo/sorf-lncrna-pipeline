@@ -364,13 +364,22 @@ snakemake --use-conda --cores 1 -n -p
 Execução:
 
 ```bash
-snakemake --use-conda --cores 4 -p
+snakemake \
+    --use-conda \
+    --cores 4 \
+    --resources sra_download=1 \
+    -p
 ```
 
 Alvo final:
 
 ```bash
-snakemake --use-conda --cores 4 -p     results/08_final/sorfs_final_report.tsv
+snakemake \
+    --use-conda \
+    --cores 4 \
+    --resources sra_download=1 \
+    -p \
+    results/08_final/sorfs_final_report.tsv
 ```
 
 ## Principais outputs

@@ -37,7 +37,7 @@ SJDB_OVERHANG = config["read_length"] - 1
 # ==========================================
 rule all:
     input:
-        "results/07_ms_validation/percolator_filtered.tsv"
+        "results/08_final/sorfs_final_report.tsv"
 
 # ==========================================
 # MODULO 1: REFERENCIA
@@ -406,6 +406,19 @@ rule translate_sorfs:
     shell:
         "python3 scripts/translate_validated_sorfs.py {input.report} {input.bed} {input.fasta} {output.faa}"
 
+rule assess_ms_testability:
+    input:
+        faa="results/07_ms_validation/sorfs_translated.faa"
+    output:
+        tsv="results/07_ms_validation/sorfs_ms_testability.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        python3 scripts/assess_ms_testability.py \
+            {input.faa} \
+            {output.tsv}
+        """
 rule build_target_db:
     input:
         sorfs=rules.translate_sorfs.output.faa,
@@ -425,25 +438,45 @@ rule generate_comet_params:
         db=rules.build_target_db.output.db
     output:
         params="results/07_ms_validation/comet.params"
-    conda: "envs/ms.yaml"
+    conda:
+        "envs/ms.yaml"
     shell:
         """
-        DB_ABS=$(readlink -f {input.db})
+        DB_ABS=$(readlink -f "{input.db}")
         mkdir -p results/07_ms_validation
         cd results/07_ms_validation
 
+        # Remove arquivos de uma tentativa anterior.
+        rm -f comet.params.new comet.params
+
+        # Gera o template correspondente a versao instalada do Comet.
         comet.exe -p
 
-        # Versoes diferentes do Comet nomeiam o template gerado como
-        # comet.params.new ou comet.params -- lida com os dois casos.
-        GENERATED=$(ls comet.params.new comet.params 2>/dev/null | head -1)
+        # Diferentes versoes do Comet podem usar nomes diferentes.
+        if [ -f comet.params.new ]; then
+            mv comet.params.new comet.params
+        elif [ ! -f comet.params ]; then
+            echo "ERRO: Comet nao gerou comet.params.new nem comet.params" >&2
+            exit 1
+        fi
 
-        sed -i "s|^database_name = .*|database_name = $DB_ABS|" "$GENERATED"
-        sed -i "s|^decoy_search = 0.*|decoy_search = 1                       # decoy nativo, gerado pelo pipeline|" "$GENERATED"
-        sed -i "s|^clip_nterm_methionine = 0.*|clip_nterm_methionine = 1              # considera perda de Met N-terminal|" "$GENERATED"
+        sed -i "s|^database_name = .*|database_name = $DB_ABS|" comet.params
+        sed -i "s|^decoy_search = 0.*|decoy_search = 1                       # decoy nativo, gerado pelo pipeline|" comet.params
+        sed -i "s|^clip_nterm_methionine = 0.*|clip_nterm_methionine = 1              # considera perda de Met N-terminal|" comet.params
 
-        mv "$GENERATED" comet.params
-        cd - > /dev/null
+		# Dados Orbitrap Fusion high-low:
+		# MS1 no Orbitrap (FTMS) e MS2 no ion trap (ITMS).
+		sed -i "s|^fragment_bin_tol = .*|fragment_bin_tol = 1.0005|" comet.params
+		sed -i "s|^fragment_bin_offset = .*|fragment_bin_offset = 0.4|" comet.params
+		sed -i "s|^theoretical_fragment_ions = .*|theoretical_fragment_ions = 1|" comet.params
+		# Verificacoes para evitar que um sed que nao encontrou o parametro
+        # passe silenciosamente.
+        grep -q "^database_name = $DB_ABS" comet.params
+        grep -q "^decoy_search = 1" comet.params
+        grep -q "^clip_nterm_methionine = 1" comet.params
+		grep -q "^fragment_bin_tol = 1.0005" comet.params
+		grep -q "^fragment_bin_offset = 0.4" comet.params
+		grep -q "^theoretical_fragment_ions = 1" comet.params
         """
 
 rule convert_raw_to_mzml:
@@ -453,43 +486,99 @@ rule convert_raw_to_mzml:
         mzml="results/07_ms_validation/mzml/{frac}.mzML"
     conda: "envs/ms.yaml"  # precisa do mono instalado no sistema (fora do conda)
     shell:
-        "mono tools/ThermoRawFileParser/ThermoRawFileParser.exe "
-        "-i={input.raw} -o=results/07_ms_validation/mzml/ -f=2"
+        """
+        TMPDIR="results/07_ms_validation/mzml/.tmp_{wildcards.frac}"
+        mkdir -p "$TMPDIR"
 
+        mono tools/ThermoRawFileParser/ThermoRawFileParser.exe \
+            -i={input.raw} \
+            -o="$TMPDIR" \
+            -f=2
+
+        GENERATED="$TMPDIR/$(basename "{input.raw}" .raw).mzML"
+
+        if [ ! -f "$GENERATED" ]; then
+            echo "ERRO: ThermoRawFileParser não gerou o arquivo esperado:" >&2
+            echo "$GENERATED" >&2
+            exit 1
+        fi
+
+        mv "$GENERATED" "{output.mzml}"
+        rmdir "$TMPDIR"
+        """
 rule comet_search:
     input:
-        mzmls=expand("results/07_ms_validation/mzml/{frac}.mzML", frac=MS_FRACTIONS),
+        mzml="results/07_ms_validation/mzml/{frac}.mzML",
         params_file=rules.generate_comet_params.output.params
     output:
-        pepxmls=expand("results/07_ms_validation/mzml/{frac}.pep.xml", frac=MS_FRACTIONS)
-    conda: "envs/ms.yaml"
+        pepxml="results/07_ms_validation/mzml/{frac}.pep.xml"
+    conda:
+        "envs/ms.yaml"
     shell:
-        # -P colado ao caminho, sem espaco -- com espaco o Comet ignora
-        # o parametro e tenta abrir "comet.params" (nome padrao) direto.
-        "comet.exe -P{input.params_file} {input.mzmls}"
+        "comet.exe -P{input.params_file} {input.mzml}"
 
 rule make_pin:
     input:
-        pepxmls=rules.comet_search.output.pepxmls
+        pepxmls=expand(
+            "results/07_ms_validation/mzml/{frac}.pep.xml",
+            frac=MS_FRACTIONS
+        )
     output:
         pin="results/07_ms_validation/percolator/make-pin.pin"
     conda: "envs/ms.yaml"
     params:
         outdir="results/07_ms_validation/percolator"
     shell:
-        "crux make-pin --decoy-prefix DECOY_ --output-dir {params.outdir} {input.pepxmls}"
+        "crux make-pin --overwrite T --decoy-prefix DECOY_ "
+        "--output-dir {params.outdir} {input.pepxmls}"
 
 rule run_percolator:
     input:
         pin=rules.make_pin.output.pin
     output:
-        targets="results/07_ms_validation/percolator/percolator.target.peptides.txt"
+        targets="results/07_ms_validation/percolator/percolator.target.peptides.txt",
+        psms="results/07_ms_validation/percolator/percolator.target.psms.txt"
     conda: "envs/ms.yaml"
     params:
         outdir="results/07_ms_validation/percolator"
     shell:
-        "crux percolator --decoy-prefix DECOY_ --output-dir {params.outdir} {input.pin}"
+        "crux percolator --overwrite T --decoy-prefix DECOY_ "
+        "--output-dir {params.outdir} {input.pin}"
 
+rule summarize_ms_evidence:
+    input:
+        testability=rules.assess_ms_testability.output.tsv,
+        peptides=rules.run_percolator.output.targets,
+        psms=rules.run_percolator.output.psms
+    output:
+        tsv="results/07_ms_validation/sorfs_ms_evidence.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        python3 scripts/summarize_ms_evidence.py \
+            {input.testability} \
+            {input.peptides} \
+            {input.psms} \
+            {output.tsv}
+        """
+rule build_final_report:
+    input:
+        upstream="results/06_results/sorfs_final_report.tsv",
+        ms=rules.summarize_ms_evidence.output.tsv
+    output:
+        report="results/08_final/sorfs_final_report.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        mkdir -p results/08_final
+
+        python3 scripts/build_final_report.py \
+            {input.upstream} \
+            {input.ms} \
+            {output.report}
+        """
 rule filter_percolator:
     input:
         percolator=rules.run_percolator.output.targets

@@ -53,3 +53,6 @@ __pycache__/
 *.csv
 *.tar.gz
 *.raw
+
+# Windows download metadata
+*:Zone.Identifier

@@ -352,9 +352,42 @@ rule intersect_conditions:
         abiotic=rules.compute_tpm_abiotic.output.tsv
     output:
         report="results/06_results/sorfs_final_report.tsv"
+    params:
+        biotic_control=lambda wc: ",".join(
+            sample for sample in BIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "control"
+        ),
+        biotic_treated=lambda wc: ",".join(
+            sample for sample in BIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "treated"
+        ),
+        abiotic_control=lambda wc: ",".join(
+            sample for sample in ABIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "control"
+        ),
+        abiotic_treated=lambda wc: ",".join(
+            sample for sample in ABIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "treated"
+        ),
+        tpm=config["tpm_threshold"],
+        relaxed_min_treated=config["treatment_specificity"]["relaxed_min_treated"],
+        strict_min_treated=config["treatment_specificity"]["strict_min_treated"],
+        max_control=config["treatment_specificity"]["max_control"]
     shell:
-        "python3 scripts/intersect_biotic_abiotic.py {input.biotic} {input.abiotic} {output.report}"
-
+        """
+        python3 scripts/intersect_biotic_abiotic.py \
+            {input.biotic} \
+            {input.abiotic} \
+            {output.report} \
+            "{params.biotic_control}" \
+            "{params.biotic_treated}" \
+            "{params.abiotic_control}" \
+            "{params.abiotic_treated}" \
+            {params.tpm} \
+            {params.relaxed_min_treated} \
+            {params.strict_min_treated} \
+            {params.max_control}
+        """
 # ==========================================
 # MODULO 4: PROTEOGENOMICA
 # ==========================================

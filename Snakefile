@@ -616,15 +616,3 @@ rule build_final_report:
             {input.ms} \
             {output.report}
         """
-rule filter_percolator:
-    input:
-        percolator=rules.run_percolator.output.targets
-    output:
-        tsv="results/07_ms_validation/percolator_filtered.tsv"
-    params:
-        # 0.01 = criterio rigoroso pre-registrado; 0.05 = exploratorio.
-        # Ver scripts/filter_percolator_sorfs.py para o relatorio duplo.
-        qval=config.get("ms_qvalue_threshold", 0.01)
-    shell:
-        "python3 scripts/filter_percolator_sorfs.py {input.percolator} {output.tsv} "
-        "--q-value-threshold {params.qval}"

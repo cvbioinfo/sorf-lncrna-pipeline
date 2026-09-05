@@ -124,4 +124,3 @@ ms_raw_files:
 # 0.05 = criterio exploratorio (gera mais candidatas, confianca menor --
 #        usar quando o objetivo e priorizar candidatas para sintese e
 #        validacao in vitro posterior, nao afirmar validacao estatistica)
-ms_qvalue_threshold: 0.05

@@ -30,5 +30,3 @@ rnaseq:
 # O smoke test não executa espectrometria de massas.
 ms_fractions: []
 ms_raw_files: {}
-
-ms_qvalue_threshold: 0.01

@@ -438,3 +438,14 @@ Principal produto:
 ```text
 results/08_final/sorfs_final_report.tsv
 ```
+
+
+## Proveniência dos dados
+
+A origem das referências, bibliotecas RNA-seq e dados de espectrometria de massas utilizados no piloto está documentada em:
+
+`docs/DATA_PROVENANCE.md`
+
+O snapshot dos metadados ENA dos 12 runs utilizados está em:
+
+`docs/rnaseq_provenance.tsv`

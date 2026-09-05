@@ -1,112 +1,451 @@
-# Pipeline de Predição e Validação de Micropeptídeos em lncRNAs
+# sORF-lncRNA Pipeline
 
-Pipeline automatizado (Snakemake) para identificar sORFs (*small Open Reading Frames*) candidatos a micropeptídeos codificados em regiões de lncRNA do genoma de uma planta, e validar essas candidatas com duas camadas de evidência independentes: expressão por RNA-seq (sob estresse biótico e abiótico) e espectrometria de massas (shotgun proteômica).
+Pipeline em Snakemake para predição de sORFs em lncRNAs, integração com RNA-seq e avaliação por espectrometria de massas.
 
-O pipeline foi desenhado e testado originalmente em *Theobroma cacao* (GCF_000208745.1), mas é genérico o suficiente para rodar em qualquer espécie de planta com genoma e anotação de referência disponíveis — bastando alterar os caminhos e parâmetros no `config.yaml`.
+Desenvolvido e testado em *Theobroma cacao*, com configuração centralizada em `config.yaml`.
 
-## Visão geral do pipeline
+## Objetivo
 
-```
+O workflow integra:
+
+1. predição computacional de sORFs;
+2. evidência transcriptômica por RNA-seq;
+3. evidência proteômica por espectrometria de massas.
+
+A classificação de RNA-seq é usada para interpretação, mas **não exclui candidatas da proteômica**. Todas as sORFs mantidas após a etapa transcriptômica são traduzidas e avaliadas por MS.
+
+## Visão geral
+
+```text
 Genoma + GFF3
     │
-    ├─► Split em fragmentos sem N ─► MiPepid (senso + reverso complementar)
-    │                                          │
-    │                                          ▼
-    │                          Conversão de coordenadas (fragmento → genoma)
-    │                                          │
-    │                                          ▼
-    │                    Filtro por tamanho (aa) + classificação "coding"
-    │                                          │
-    └─► Extração de regiões lnc_RNA ─► Interseção por fita (bedtools intersect -s)
-                                                │
-                                                ▼
-                                   sORFs candidatas (dentro de lncRNA)
-                                                │
-        ┌───────────────────────────────────────┴────────────────────────────┐
-        ▼                                                                    ▼
-  RNA-seq (biótico)                                                  RNA-seq (abiótico)
-  STAR → featureCounts → TPM                                    STAR → featureCounts → TPM
-        └───────────────────────────────┬────────────────────────────────────┘
-                                         ▼
-                    Interseção biótico × abiótico (both / biotic_only / abiotic_only)
-                                         │
-                                         ▼
-                          Tradução + banco de dados alvo (sORF_ + CANONICAL_)
-                                         │
-                                         ▼
-                  Comet (decoy nativo) → Crux make-pin → Crux percolator (FDR)
-                                         │
-                                         ▼
-                       Lista final de sORFs candidatas, com q-value e
-                            classificação de evidência transcricional
+    ├─ split em regiões sem N
+    ├─ MiPepid senso + reverso complementar
+    ├─ conversão de coordenadas
+    ├─ filtro por comprimento
+    └─ interseção com lnc_RNA
+            │
+            ▼
+      sORFs candidatas
+            │
+            ├───────────────┐
+            ▼               ▼
+       RNA-seq biótico   RNA-seq abiótico
+       STAR              STAR
+       featureCounts     featureCounts
+       TPM               TPM
+            └──────┬────────┘
+                   ▼
+        classificação por tratamento
+        strict / relaxed / other
+                   │
+                   ▼
+         tradução de todas as sORFs
+                   │
+          ┌────────┴─────────┐
+          ▼                  ▼
+   testabilidade por MS   banco target
+                          sORF_ + CANONICAL_
+          │                   │
+          │                   ▼
+          │                 Comet
+          │                   │
+          │                   ▼
+          │              Crux make-pin
+          │                   │
+          │                   ▼
+          │                Percolator
+          └──────────┬────────┘
+                     ▼
+           evidência MS por sORF
+                     │
+                     ▼
+          relatório final integrado
+```
+
+Principal output:
+
+```text
+results/08_final/sorfs_final_report.tsv
 ```
 
 ## Requisitos
 
-### Sistema
-- Linux (testado em Pop!_OS e Fedora)
-- [micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html) ou conda
-- `mono` instalado via gerenciador de pacotes do sistema (não vem pelo conda) — necessário para o ThermoRawFileParser
-  - Debian/Ubuntu/Pop!_OS: `sudo apt install mono-complete`
-  - Fedora: `sudo dnf install mono-devel` (e, se aparecer erro `libcrypt.so.1` em ferramentas do bioconda, `sudo dnf install libxcrypt-compat`)
+Testado em Linux/WSL2.
 
-### Ferramentas gerenciadas via conda/mamba (ver `envs/*.yaml`)
-STAR, subread (featureCounts), sra-tools, gffread, bedtools, biopython, pandas, samtools, comet-ms, crux-toolkit — todas disponíveis via bioconda.
+Ferramentas principais:
 
-### Ferramentas que precisam ser baixadas manualmente (não estão no conda)
-- **[MiPepid](https://github.com/MindAI/MiPepid)** — clonar em `tools/MiPepid/`. Requer Python 3.9 (ambiente conda separado, ver `envs/mipepid.yaml`).
-- **[ThermoRawFileParser](https://github.com/compomics/ThermoRawFileParser)** — baixar release em `tools/ThermoRawFileParser/`. Só necessário se os dados de MS estiverem em formato `.raw` (Thermo); se já tiver `.mzML`, essa etapa pode ser pulada.
+- Snakemake
+- Conda/Micromamba
+- Python
+- STAR
+- featureCounts
+- samtools
+- bedtools
+- MiPepid
+- Comet
+- Crux Toolkit
+- Percolator
+- ThermoRawFileParser
+- Mono
 
-## Estrutura de diretórios esperada
+Ambientes Conda:
 
+```text
+envs/
+├── bioinfo.yaml
+├── mipepid.yaml
+└── ms.yaml
 ```
-projeto/
+
+O ThermoRawFileParser usa Mono instalado no sistema.
+
+## Estrutura
+
+```text
+.
 ├── Snakefile
 ├── config.yaml
-├── envs/                      # definições de ambiente conda (mipepid.yaml, bioinfo.yaml, ms.yaml)
-├── scripts/                   # scripts próprios do pipeline (ver lista abaixo)
+├── README.md
+├── docs/
+│   └── MS_VALIDATION.md
+├── envs/
+├── scripts/
 ├── tools/
-│   ├── MiPepid/
-│   └── ThermoRawFileParser/
-├── data/input/
-│   ├── reference/              # genoma.fa, anotação.gff3, proteoma.faa
-│   └── ms_raw/                 # espectros .raw ou .mzML
-└── results/                    # gerado automaticamente pelo Snakemake
+├── tests/
+├── data/
+│   └── input/
+└── results/
+    ├── 05_quantification/
+    ├── 06_results/
+    ├── 07_ms_validation/
+    └── 08_final/
 ```
 
-## Adaptando para outra espécie
+## Smoke test do clone
 
-Em teoria, só o `config.yaml` precisa mudar. Checklist do que revisar:
+O repositório inclui uma referência sintética mínima em `tests/data/reference/` para verificar se um clone limpo consegue carregar a configuração e executar o pré-processamento básico da referência.
 
-| Parâmetro | O que verificar |
-|---|---|
-| `genome_fasta`, `annotation_gff`, `proteome_fasta` | Caminhos para os arquivos de referência da nova espécie |
-| `annotation_gff` — nomenclatura de features | **Confirme antes de rodar**: o pipeline assume que lncRNAs estão anotados como `lnc_RNA` na coluna 3 do GFF3. Algumas anotações usam `ncRNA` ou outra convenção — rode `awk -F'\t' '{print $3}' anotacao.gff3 \| sort -u` para conferir, e ajuste a regra `filter_lncrna` no `Snakefile` se necessário |
-| `rnaseq.biotic` / `rnaseq.abiotic` | Accessions SRA/ENA das bibliotecas de RNA-seq da nova espécie/condição |
-| `read_length` | Comprimento do read das bibliotecas (usado para `--sjdbOverhang` do STAR) |
-| `ms_fractions` / `ms_raw_files` | Frações de MS disponíveis e seus caminhos reais |
-| `min_aa_length` / `max_aa_length` | Faixa de tamanho de sORF considerada (default: 3–100 aa) |
-| `tpm_threshold` / `min_libraries` | Critério de expressão mínima para validar uma sORF por RNA-seq |
-| `ms_qvalue_threshold` | 0.01 = critério rigoroso; 0.05 = exploratório (gera mais candidatas, confiança estatística menor) |
-
-### Decisões que o pipeline NÃO decide sozinho — exigem checagem manual por dataset
-
-- **Strandedness do RNA-seq** (`-s 0/1/2` no featureCounts): o pipeline está fixo em `-s 0` (unstranded), confirmado empiricamente para o piloto em cacau. Para um dataset novo, rode uma checagem rápida antes de assumir esse valor: compare a taxa de `Successfully assigned` do featureCounts com `-s 0`, `-s 1` e `-s 2` numa única biblioteca contra os genes anotados (não as sORFs) — a configuração correta se destaca claramente das outras duas.
-- **Enzima de digestão no Comet**: fixo em tripsina. sORFs muito curtas podem gerar peptídeos abaixo do limite detectável por MS após digestão tríptica — isso é uma limitação conhecida da técnica, não do pipeline.
-- **Modificação fixa de cisteína** (`add_C_cysteine` no Comet, carbamidometilação): assumida como ativada por padrão. Válido para a maioria dos protocolos de proteômica shotgun, mas vale confirmar no método do estudo de origem dos espectros de MS.
-
-## Como rodar
+Execute:
 
 ```bash
-snakemake --cores <N> --use-conda --conda-frontend mamba
+bash tests/run_smoke_test.sh
 ```
 
-## Limitações conhecidas
+Esse teste **não** é um dataset biológico de exemplo e não valida o pipeline completo. Ele não executa MiPepid, RNA-seq ou MS.
 
-- O pipeline não distingue automaticamente entre pseudogenes transcritos e lncRNAs verdadeiros — depende inteiramente da anotação `lnc_RNA` do GFF3 de entrada.
-- A validação por MS depende da disponibilidade de dados de espectrometria de massas do tecido de interesse; um descompasso de tecido entre o RNA-seq e o MS (por exemplo, folha vs. semente) deve ser documentado como limitação do estudo, não ocultado.
-- Não há checagem automática de colisão entre peptídeos decoy e alvo além da etapa de relatório em `build_target_database.py` — sORFs muito curtas têm maior chance de gerar decoys palíndromos (idênticos ao próprio alvo revertido), o que é reportado mas não corrigido automaticamente.
+Os dados reais e as ferramentas de terceiros continuam externos ao repositório. Consulte:
 
-## Ferramentas de terceiros utilizadas
+```text
+data/input/reference/README.md
+data/input/ms_raw/README.md
+tools/README.md
+tests/README.md
+```
 
-[MiPepid](https://github.com/MindAI/MiPepid) · [STAR](https://github.com/alexdobin/STAR) · [subread/featureCounts](http://subread.sourceforge.net/) · [bedtools](https://bedtools.readthedocs.io/) · [sra-tools](https://github.com/ncbi/sra-tools) · [ThermoRawFileParser](https://github.com/compomics/ThermoRawFileParser) · [Comet](https://uwpr.github.io/Comet/) · [Crux](https://crux-toolkit.github.io/) · [Snakemake](https://snakemake.readthedocs.io/)
+## Configuração básica
+
+Referências:
+
+```yaml
+genome_fasta: "data/input/reference/genoma.fna"
+annotation_gff: "data/input/reference/annotation.gff3"
+proteome_fasta: "data/input/reference/protein.faa"
+```
+
+Parâmetros principais:
+
+```yaml
+min_aa_length: 3
+max_aa_length: 100
+tpm_threshold: 1.0
+min_libraries: 1
+read_length: 150
+threads: 4
+```
+
+Tratamento:
+
+```yaml
+treatment_specificity:
+  relaxed_min_treated: 2
+  strict_min_treated: 3
+  max_control: 0
+```
+
+## RNA-seq
+
+As bibliotecas e seus metadados são definidos em `config.yaml`.
+
+Fluxo:
+
+```text
+SRA → FASTQ → STAR → featureCounts → TPM
+```
+
+Categorias:
+
+```text
+both_treated_strict
+biotic_treated_strict
+abiotic_treated_strict
+both_treated_relaxed
+biotic_treated_relaxed
+abiotic_treated_relaxed
+other
+```
+
+`other` não significa ausência de expressão.
+
+Output:
+
+```text
+results/06_results/sorfs_final_report.tsv
+```
+
+No conjunto piloto, 22.462 sORFs foram mantidas.
+
+## Espectrometria de massas
+
+As frações são configuradas assim:
+
+```yaml
+ms_fractions:
+  - "fracao_1"
+  - "fracao_2"
+
+ms_raw_files:
+  fracao_1: "data/input/ms_raw/arquivo_1.raw"
+  fracao_2: "data/input/ms_raw/arquivo_2.raw"
+```
+
+O número de frações é arbitrário. Cada uma é processada independentemente:
+
+```text
+RAW → indexed mzML → Comet → pepXML
+```
+
+A documentação técnica completa está em:
+
+```text
+docs/MS_VALIDATION.md
+```
+
+## Banco de busca
+
+Todas as sORFs do relatório de RNA-seq são traduzidas:
+
+```text
+results/07_ms_validation/sorfs_translated.faa
+```
+
+O banco combina:
+
+```text
+sORF_<id>
+CANONICAL_<id>
+```
+
+No conjunto piloto:
+
+```text
+22.462 sORFs
+30.854 proteínas canônicas
+53.316 sequências target
+```
+
+Os decoys são gerados pelo próprio Comet.
+
+## Testabilidade por MS
+
+`assess_ms_testability.py` verifica se cada sORF gera ao menos um peptídeo compatível com as restrições da busca.
+
+Output:
+
+```text
+results/07_ms_validation/sorfs_ms_testability.tsv
+```
+
+Resultado:
+
+```text
+19.319 testáveis por MS
+3.143 não testáveis
+```
+
+Isso permite distinguir `not_testable` de `no_ms_evidence`.
+
+`not_testable` é uma limitação operacional da estratégia proteômica e não evidência de ausência de tradução.
+
+## Evidência MS
+
+`summarize_ms_evidence.py` integra resultados de peptídeo e PSM do Percolator.
+
+Classes:
+
+```text
+rigorous_unique
+rigorous_shared_sorf
+exploratory_unique
+exploratory_shared_sorf
+shared_with_canonical
+no_ms_evidence
+not_testable
+```
+
+Critérios:
+
+```text
+q <= 0.01  → rigoroso
+q <= 0.05  → exploratório
+```
+
+Peptídeos compartilhados com proteínas canônicas não são evidência específica de uma nova microproteína. Peptídeos compartilhados entre várias sORFs também não resolvem inequivocamente uma única candidata.
+
+Output:
+
+```text
+results/07_ms_validation/sorfs_ms_evidence.tsv
+```
+
+## Resultado proteômico do conjunto piloto
+
+```text
+rigorous_unique:             2
+rigorous_shared_sorf:        0
+exploratory_unique:          4
+exploratory_shared_sorf:     9
+shared_with_canonical:       1
+no_ms_evidence:         19.303
+not_testable:             3.143
+```
+
+Assim:
+
+```text
+2 sORFs têm evidência exclusiva rigorosa
+6 sORFs têm evidência exclusiva até q <= 0.05
+```
+
+Os dois candidatos `rigorous_unique` pertencem a:
+
+```text
+treatment_pattern = other
+```
+
+Isso reforça a decisão de não filtrar a proteômica apenas por `strict`/`relaxed`.
+
+## Relatório final
+
+`build_final_report.py` integra:
+
+```text
+results/06_results/sorfs_final_report.tsv
++
+results/07_ms_validation/sorfs_ms_evidence.tsv
+```
+
+e produz:
+
+```text
+results/08_final/sorfs_final_report.tsv
+```
+
+O relatório preserva todas as 22.462 sORFs e reúne RNA-seq, padrão de tratamento, comprimento, testabilidade por MS, classe de evidência, q-values, peptídeos, PSMs e frações.
+
+## Execução
+
+Dry-run:
+
+```bash
+snakemake --use-conda --cores 1 -n -p
+```
+
+Execução:
+
+```bash
+snakemake \
+    --use-conda \
+    --cores 4 \
+    --resources sra_download=1 \
+    -p
+```
+
+Alvo final:
+
+```bash
+snakemake \
+    --use-conda \
+    --cores 4 \
+    --resources sra_download=1 \
+    -p \
+    results/08_final/sorfs_final_report.tsv
+```
+
+## Principais outputs
+
+```text
+results/06_results/sorfs_final_report.tsv
+    relatório transcriptômico
+
+results/07_ms_validation/sorfs_translated.faa
+    sORFs traduzidas
+
+results/07_ms_validation/target_database.fasta
+    banco target
+
+results/07_ms_validation/sorfs_ms_testability.tsv
+    testabilidade por MS
+
+results/07_ms_validation/sorfs_ms_evidence.tsv
+    evidência proteômica por sORF
+
+results/08_final/sorfs_final_report.tsv
+    relatório integrado final
+```
+
+## Limitações principais
+
+- TPM não substitui análise estatística de expressão diferencial.
+- `strict`, `relaxed` e `other` são categorias operacionais.
+- A identificação de lncRNAs depende da anotação de referência.
+- Ausência de evidência MS não demonstra ausência de tradução.
+- `not_testable` deve ser separado de `no_ms_evidence`.
+- Peptídeos compartilhados entre sORFs não resolvem uma candidata individual.
+- Peptídeos compartilhados com proteínas canônicas não são evidência específica de nova microproteína.
+- q-values de PSM e de peptídeo representam níveis estatísticos diferentes.
+- q <= 0.05 é considerado exploratório.
+- Parâmetros de MS devem ser revisados para cada novo experimento.
+
+Detalhes da validação proteômica:
+
+```text
+docs/MS_VALIDATION.md
+```
+
+## Estado atual
+
+O workflow foi testado com:
+
+```text
+12 bibliotecas de RNA-seq
+2 frações de espectrometria de massas
+22.462 sORFs no relatório final
+```
+
+Principal produto:
+
+```text
+results/08_final/sorfs_final_report.tsv
+```
+
+
+## Proveniência dos dados
+
+A origem das referências, bibliotecas RNA-seq e dados de espectrometria de massas utilizados no piloto está documentada em:
+
+`docs/DATA_PROVENANCE.md`
+
+O snapshot dos metadados ENA dos 12 runs utilizados está em:
+
+`docs/rnaseq_provenance.tsv`

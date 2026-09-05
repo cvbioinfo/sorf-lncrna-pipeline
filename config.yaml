@@ -1,5 +1,5 @@
 # ==========================================
-# Configuracoes do Pipeline de sORFs (Teste)
+# Configuracoes do Pipeline de sORFs
 # ==========================================
 
 # 1. Referencia
@@ -10,25 +10,103 @@ proteome_fasta: "data/input/reference/protein.faa"
 # 2. Parametros de Filtro
 min_aa_length: 3
 max_aa_length: 100
+
+# Limiar usado para considerar uma biblioteca como expressa.
 tpm_threshold: 1.0
-min_libraries: 1  # Ajustado para 1 para rodar o teste com amostras reduzidas -- usar >=3 em analise real
+
+# Mantido em 1 para preservar candidatas nesta etapa.
+# A especificidade por tratamento e avaliada separadamente abaixo.
+min_libraries: 1
+
+# Criterios de especificidade por tratamento.
+#
+# strict:
+#   >= 3 bibliotecas tratadas expressas
+#   <= 0 bibliotecas controle expressas
+#
+# relaxed:
+#   >= 2 bibliotecas tratadas expressas
+#   <= 0 bibliotecas controle expressas
+#
+# Com 3 replicas tratadas, os casos strict sao classificados primeiro.
+treatment_specificity:
+  relaxed_min_treated: 2
+  strict_min_treated: 3
+  max_control: 0
 
 # 3. Parametros de alinhamento (STAR)
 read_length: 150  # comprimento do read; sjdbOverhang = read_length - 1
 threads: 4
-
-# Numero de reads para subsample rapido via fasterq-dump -X.
-# Deixe como null (ou remova a linha) para baixar a biblioteca inteira
-# em uma analise real -- este valor so existe para acelerar testes.
-test_subsample_reads: 10000
+sra_cache_dir: "data/cache/sra"
+cleanup_sra: true
 
 # 4. Dados de Transcriptomica (Acessos SRA, sempre paired-end)
 rnaseq:
   biotic:
-    - "SRR17587548"  # Biblioteca de teste 1
-  abiotic:
-    - "ERR3665549"  # Biblioteca de teste 2
+    - "SRR17587548"
+    - "SRR17587547"
+    - "SRR17587546"
+    - "SRR17587545"
+    - "SRR17587555"
+    - "SRR17587554"
 
+  abiotic:
+    - "ERR3665549"
+    - "ERR3665550"
+    - "ERR3665551"
+    - "ERR3665555"
+    - "ERR3665556"
+    - "ERR3665557"
+
+  metadata:
+    SRR17587548:
+      condition: "biotic"
+      treatment: "control"
+
+    SRR17587547:
+      condition: "biotic"
+      treatment: "control"
+
+    SRR17587546:
+      condition: "biotic"
+      treatment: "control"
+
+    SRR17587545:
+      condition: "biotic"
+      treatment: "treated"
+
+    SRR17587555:
+      condition: "biotic"
+      treatment: "treated"
+
+    SRR17587554:
+      condition: "biotic"
+      treatment: "treated"
+
+    ERR3665549:
+      condition: "abiotic"
+      treatment: "control"
+
+    ERR3665550:
+      condition: "abiotic"
+      treatment: "control"
+
+    ERR3665551:
+      condition: "abiotic"
+      treatment: "control"
+
+    ERR3665555:
+      condition: "abiotic"
+      treatment: "treated"
+
+    ERR3665556:
+      condition: "abiotic"
+      treatment: "treated"
+
+    ERR3665557:
+      condition: "abiotic"
+      treatment: "treated"
+featurecounts_strandedness: 0
 # 5. Dados de Espectrometria de Massas
 # Cada fracao listada aqui precisa ter uma entrada correspondente em
 # ms_raw_files apontando pro caminho real do .raw -- o nome da fracao
@@ -46,4 +124,3 @@ ms_raw_files:
 # 0.05 = criterio exploratorio (gera mais candidatas, confianca menor --
 #        usar quando o objetivo e priorizar candidatas para sintese e
 #        validacao in vitro posterior, nao afirmar validacao estatistica)
-ms_qvalue_threshold: 0.05

@@ -1,5 +1,6 @@
 import os
 import math
+from snakemake.exceptions import WorkflowError
 
 configfile: "config.yaml"
 
@@ -8,6 +9,42 @@ BIOTIC_SAMPLES = config["rnaseq"]["biotic"]
 ABIOTIC_SAMPLES = config["rnaseq"]["abiotic"]
 ALL_SAMPLES = BIOTIC_SAMPLES + ABIOTIC_SAMPLES
 MS_FRACTIONS = config["ms_fractions"]
+
+
+def validate_required_references():
+    """Falha cedo, com mensagem legivel, quando referencias obrigatorias faltam."""
+    required = [
+        ("genome_fasta", "genoma FASTA"),
+        ("annotation_gff", "anotacao GFF/GFF3"),
+        ("proteome_fasta", "proteoma FASTA"),
+    ]
+
+    missing = []
+
+    for key, label in required:
+        path = config.get(key)
+
+        if not path:
+            missing.append((key, label, "<nao configurado>"))
+        elif not os.path.isfile(path):
+            missing.append((key, label, path))
+
+    if missing:
+        details = "\n".join(
+            f"  - {label} [{key}]: {path}"
+            for key, label, path in missing
+        )
+
+        raise WorkflowError(
+            "\nArquivos de referencia obrigatorios nao encontrados:\n"
+            f"{details}\n\n"
+            "Adicione/corrija esses caminhos no config.yaml.\n"
+            "Para validar apenas a estrutura de um clone limpo, execute:\n"
+            "  bash tests/run_smoke_test.sh\n"
+        )
+
+
+validate_required_references()
 
 # ==========================================
 # genomeSAindexNbases calculado dinamicamente
@@ -37,7 +74,7 @@ SJDB_OVERHANG = config["read_length"] - 1
 # ==========================================
 rule all:
     input:
-        "results/07_ms_validation/percolator_filtered.tsv"
+        "results/08_final/sorfs_final_report.tsv"
 
 # ==========================================
 # MODULO 1: REFERENCIA
@@ -48,6 +85,8 @@ rule split_genome:
     output:
         fasta="results/00_reference/split_no_N/genome_split_no_N.fa",
         mapping="results/00_reference/split_no_N/coordinate_mapping.tsv"
+    conda:
+        "envs/bioinfo.yaml"
     params:
         out_dir="results/00_reference/split_no_N"
     shell:
@@ -194,10 +233,12 @@ rule download_and_align_rnaseq:
         # paralelismo nas demais regras (STAR, MiPepid, etc. continuam
         # livres para rodar em paralelo normalmente).
         sra_download=1
+    threads: config.get("threads", 4)
     params:
         prefix="results/04_rnaseq/alignment/{sample}_",
         fastq_dir="results/04_rnaseq/fastq/",
-        threads=config.get("threads", 4)
+        sra_cache_dir=config["sra_cache_dir"],
+        cleanup_sra=config["cleanup_sra"]
     shell:
         """
         # Passo 1: prefetch primeiro, SEMPRE. O fasterq-dump sozinho tenta
@@ -209,7 +250,7 @@ rule download_and_align_rnaseq:
         # que e trivial e confiavel. Essa e a mesma sequencia usada com
         # sucesso na configuracao manual original do pipeline -- nunca
         # rodamos fasterq-dump sozinho, sempre precedido de prefetch.
-        prefetch {wildcards.sample}
+        prefetch {wildcards.sample} -O {params.sra_cache_dir}
 
         # --split-files, segundo a doc oficial do sra-tools:
         #   - spots com 2 reads (paired-end) -> SAMPLE_1.fastq + SAMPLE_2.fastq
@@ -222,7 +263,7 @@ rule download_and_align_rnaseq:
         # NOTA: fasterq-dump nao suporta -X/-N (confirmado pela doc oficial
         # do sra-tools) -- baixa sempre o accession completo, sem opcao de
         # subsample nativo.
-        fasterq-dump {wildcards.sample} \
+        fasterq-dump {params.sra_cache_dir}/{wildcards.sample}/{wildcards.sample}.sra \
             --split-files -O {params.fastq_dir}
 
         R1={params.fastq_dir}{wildcards.sample}_1.fastq
@@ -237,7 +278,7 @@ rule download_and_align_rnaseq:
                  --outFileNamePrefix {params.prefix} \
                  --outSAMtype BAM SortedByCoordinate \
                  --twopassMode Basic \
-                 --runThreadN {params.threads}
+                 --runThreadN {threads}
         elif [ -f "$SE" ]; then
             echo "Biblioteca {wildcards.sample}: single-end detectado."
             echo "single" > {output.layout}
@@ -246,13 +287,18 @@ rule download_and_align_rnaseq:
                  --outFileNamePrefix {params.prefix} \
                  --outSAMtype BAM SortedByCoordinate \
                  --twopassMode Basic \
-                 --runThreadN {params.threads}
+                 --runThreadN {threads}
         else
             echo "ERRO: nenhum FASTQ reconhecido para {wildcards.sample} (nem paired, nem single-end)." >&2
             exit 1
         fi
 
         rm -f "$R1" "$R2" "$SE"
+
+        if [ "{params.cleanup_sra}" = "True" ]; then
+            rm -f "{params.sra_cache_dir}/{wildcards.sample}/{wildcards.sample}.sra"
+            rmdir "{params.sra_cache_dir}/{wildcards.sample}" 2>/dev/null || true
+        fi
         """
 
 rule bed_to_saf:
@@ -263,13 +309,7 @@ rule bed_to_saf:
     shell:
         "python3 scripts/bed_to_saf.py {input.bed} {output.saf}"
 
-rule featurecounts_single_sample:
-    # Roda por BIBLIOTECA INDIVIDUAL, nao por grupo, porque a flag -p
-    # --countReadPairs so faz sentido para BAMs paired-end -- aplicar ela
-    # a um BAM single-end (dentro de uma chamada com varios BAMs juntos,
-    # como era antes) descartaria ou contaria errado os reads dessa
-    # biblioteca. Decide a flag lendo o marcador .layout gravado durante
-    # o alinhamento (fonte da verdade sobre o que foi de fato baixado).
+rule featurecounts_sample:
     input:
         bam="results/04_rnaseq/alignment/{sample}_Aligned.sortedByCoord.out.bam",
         layout="results/04_rnaseq/alignment/{sample}.layout",
@@ -278,7 +318,8 @@ rule featurecounts_single_sample:
         counts="results/05_quantification/per_sample/{sample}_counts.txt"
     conda: "envs/bioinfo.yaml"
     params:
-        threads=config.get("threads", 4)
+        threads=config.get("threads", 4),
+        strandedness=config["featurecounts_strandedness"]
     shell:
         """
         LAYOUT=$(cat {input.layout})
@@ -287,12 +328,15 @@ rule featurecounts_single_sample:
         else
             PFLAG=""
         fi
-        # -s 0: unstranded -- confirmado empiricamente no piloto (cacau);
-        # se rodar especie/dataset novo, vale reconfirmar com teste de
-        # strandedness antes de assumir esse valor por padrao.
-        # -O: obrigatorio dado quanto as sORFs candidatas se sobrepoem.
+
+        # strandedness configuravel:
+        # 0 = unstranded
+        # 1 = stranded
+        # 2 = reversely stranded
+        # O piloto de cacau foi validado com 0.
+        # -O: necessario porque sORFs candidatas podem se sobrepor.
         featureCounts -F SAF -a {input.saf} -o {output.counts} \
-            -s 0 -O $PFLAG -T {params.threads} {input.bam}
+            -s {params.strandedness} -O $PFLAG -T {params.threads} {input.bam}
         """
 
 rule featurecounts_biotic:
@@ -345,9 +389,42 @@ rule intersect_conditions:
         abiotic=rules.compute_tpm_abiotic.output.tsv
     output:
         report="results/06_results/sorfs_final_report.tsv"
+    params:
+        biotic_control=lambda wc: ",".join(
+            sample for sample in BIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "control"
+        ),
+        biotic_treated=lambda wc: ",".join(
+            sample for sample in BIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "treated"
+        ),
+        abiotic_control=lambda wc: ",".join(
+            sample for sample in ABIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "control"
+        ),
+        abiotic_treated=lambda wc: ",".join(
+            sample for sample in ABIOTIC_SAMPLES
+            if config["rnaseq"]["metadata"][sample]["treatment"] == "treated"
+        ),
+        tpm=config["tpm_threshold"],
+        relaxed_min_treated=config["treatment_specificity"]["relaxed_min_treated"],
+        strict_min_treated=config["treatment_specificity"]["strict_min_treated"],
+        max_control=config["treatment_specificity"]["max_control"]
     shell:
-        "python3 scripts/intersect_biotic_abiotic.py {input.biotic} {input.abiotic} {output.report}"
-
+        """
+        python3 scripts/intersect_biotic_abiotic.py \
+            {input.biotic} \
+            {input.abiotic} \
+            {output.report} \
+            "{params.biotic_control}" \
+            "{params.biotic_treated}" \
+            "{params.abiotic_control}" \
+            "{params.abiotic_treated}" \
+            {params.tpm} \
+            {params.relaxed_min_treated} \
+            {params.strict_min_treated} \
+            {params.max_control}
+        """
 # ==========================================
 # MODULO 4: PROTEOGENOMICA
 # ==========================================
@@ -366,6 +443,19 @@ rule translate_sorfs:
     shell:
         "python3 scripts/translate_validated_sorfs.py {input.report} {input.bed} {input.fasta} {output.faa}"
 
+rule assess_ms_testability:
+    input:
+        faa="results/07_ms_validation/sorfs_translated.faa"
+    output:
+        tsv="results/07_ms_validation/sorfs_ms_testability.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        python3 scripts/assess_ms_testability.py \
+            {input.faa} \
+            {output.tsv}
+        """
 rule build_target_db:
     input:
         sorfs=rules.translate_sorfs.output.faa,
@@ -385,25 +475,45 @@ rule generate_comet_params:
         db=rules.build_target_db.output.db
     output:
         params="results/07_ms_validation/comet.params"
-    conda: "envs/ms.yaml"
+    conda:
+        "envs/ms.yaml"
     shell:
         """
-        DB_ABS=$(readlink -f {input.db})
+        DB_ABS=$(readlink -f "{input.db}")
         mkdir -p results/07_ms_validation
         cd results/07_ms_validation
 
+        # Remove arquivos de uma tentativa anterior.
+        rm -f comet.params.new comet.params
+
+        # Gera o template correspondente a versao instalada do Comet.
         comet.exe -p
 
-        # Versoes diferentes do Comet nomeiam o template gerado como
-        # comet.params.new ou comet.params -- lida com os dois casos.
-        GENERATED=$(ls comet.params.new comet.params 2>/dev/null | head -1)
+        # Diferentes versoes do Comet podem usar nomes diferentes.
+        if [ -f comet.params.new ]; then
+            mv comet.params.new comet.params
+        elif [ ! -f comet.params ]; then
+            echo "ERRO: Comet nao gerou comet.params.new nem comet.params" >&2
+            exit 1
+        fi
 
-        sed -i "s|^database_name = .*|database_name = $DB_ABS|" "$GENERATED"
-        sed -i "s|^decoy_search = 0.*|decoy_search = 1                       # decoy nativo, gerado pelo pipeline|" "$GENERATED"
-        sed -i "s|^clip_nterm_methionine = 0.*|clip_nterm_methionine = 1              # considera perda de Met N-terminal|" "$GENERATED"
+        sed -i "s|^database_name = .*|database_name = $DB_ABS|" comet.params
+        sed -i "s|^decoy_search = 0.*|decoy_search = 1                       # decoy nativo, gerado pelo pipeline|" comet.params
+        sed -i "s|^clip_nterm_methionine = 0.*|clip_nterm_methionine = 1              # considera perda de Met N-terminal|" comet.params
 
-        mv "$GENERATED" comet.params
-        cd - > /dev/null
+		# Dados Orbitrap Fusion high-low:
+		# MS1 no Orbitrap (FTMS) e MS2 no ion trap (ITMS).
+		sed -i "s|^fragment_bin_tol = .*|fragment_bin_tol = 1.0005|" comet.params
+		sed -i "s|^fragment_bin_offset = .*|fragment_bin_offset = 0.4|" comet.params
+		sed -i "s|^theoretical_fragment_ions = .*|theoretical_fragment_ions = 1|" comet.params
+		# Verificacoes para evitar que um sed que nao encontrou o parametro
+        # passe silenciosamente.
+        grep -q "^database_name = $DB_ABS" comet.params
+        grep -q "^decoy_search = 1" comet.params
+        grep -q "^clip_nterm_methionine = 1" comet.params
+		grep -q "^fragment_bin_tol = 1.0005" comet.params
+		grep -q "^fragment_bin_offset = 0.4" comet.params
+		grep -q "^theoretical_fragment_ions = 1" comet.params
         """
 
 rule convert_raw_to_mzml:
@@ -413,52 +523,96 @@ rule convert_raw_to_mzml:
         mzml="results/07_ms_validation/mzml/{frac}.mzML"
     conda: "envs/ms.yaml"  # precisa do mono instalado no sistema (fora do conda)
     shell:
-        "mono tools/ThermoRawFileParser/ThermoRawFileParser.exe "
-        "-i={input.raw} -o=results/07_ms_validation/mzml/ -f=2"
+        """
+        TMPDIR="results/07_ms_validation/mzml/.tmp_{wildcards.frac}"
+        mkdir -p "$TMPDIR"
 
+        mono tools/ThermoRawFileParser/ThermoRawFileParser.exe \
+            -i={input.raw} \
+            -o="$TMPDIR" \
+            -f=2
+
+        GENERATED="$TMPDIR/$(basename "{input.raw}" .raw).mzML"
+
+        if [ ! -f "$GENERATED" ]; then
+            echo "ERRO: ThermoRawFileParser não gerou o arquivo esperado:" >&2
+            echo "$GENERATED" >&2
+            exit 1
+        fi
+
+        mv "$GENERATED" "{output.mzml}"
+        rmdir "$TMPDIR"
+        """
 rule comet_search:
     input:
-        mzmls=expand("results/07_ms_validation/mzml/{frac}.mzML", frac=MS_FRACTIONS),
+        mzml="results/07_ms_validation/mzml/{frac}.mzML",
         params_file=rules.generate_comet_params.output.params
     output:
-        pepxmls=expand("results/07_ms_validation/mzml/{frac}.pep.xml", frac=MS_FRACTIONS)
-    conda: "envs/ms.yaml"
+        pepxml="results/07_ms_validation/mzml/{frac}.pep.xml"
+    conda:
+        "envs/ms.yaml"
     shell:
-        # -P colado ao caminho, sem espaco -- com espaco o Comet ignora
-        # o parametro e tenta abrir "comet.params" (nome padrao) direto.
-        "comet.exe -P{input.params_file} {input.mzmls}"
+        "comet.exe -P{input.params_file} {input.mzml}"
 
 rule make_pin:
     input:
-        pepxmls=rules.comet_search.output.pepxmls
+        pepxmls=expand(
+            "results/07_ms_validation/mzml/{frac}.pep.xml",
+            frac=MS_FRACTIONS
+        )
     output:
         pin="results/07_ms_validation/percolator/make-pin.pin"
     conda: "envs/ms.yaml"
     params:
         outdir="results/07_ms_validation/percolator"
     shell:
-        "crux make-pin --decoy-prefix DECOY_ --output-dir {params.outdir} {input.pepxmls}"
+        "crux make-pin --overwrite T --decoy-prefix DECOY_ "
+        "--output-dir {params.outdir} {input.pepxmls}"
 
 rule run_percolator:
     input:
         pin=rules.make_pin.output.pin
     output:
-        targets="results/07_ms_validation/percolator/percolator.target.peptides.txt"
+        targets="results/07_ms_validation/percolator/percolator.target.peptides.txt",
+        psms="results/07_ms_validation/percolator/percolator.target.psms.txt"
     conda: "envs/ms.yaml"
     params:
         outdir="results/07_ms_validation/percolator"
     shell:
-        "crux percolator --decoy-prefix DECOY_ --output-dir {params.outdir} {input.pin}"
+        "crux percolator --overwrite T --decoy-prefix DECOY_ "
+        "--output-dir {params.outdir} {input.pin}"
 
-rule filter_percolator:
+rule summarize_ms_evidence:
     input:
-        percolator=rules.run_percolator.output.targets
+        testability=rules.assess_ms_testability.output.tsv,
+        peptides=rules.run_percolator.output.targets,
+        psms=rules.run_percolator.output.psms
     output:
-        tsv="results/07_ms_validation/percolator_filtered.tsv"
-    params:
-        # 0.01 = criterio rigoroso pre-registrado; 0.05 = exploratorio.
-        # Ver scripts/filter_percolator_sorfs.py para o relatorio duplo.
-        qval=config.get("ms_qvalue_threshold", 0.01)
+        tsv="results/07_ms_validation/sorfs_ms_evidence.tsv"
+    conda:
+        "envs/bioinfo.yaml"
     shell:
-        "python3 scripts/filter_percolator_sorfs.py {input.percolator} {output.tsv} "
-        "--q-value-threshold {params.qval}"
+        """
+        python3 scripts/summarize_ms_evidence.py \
+            {input.testability} \
+            {input.peptides} \
+            {input.psms} \
+            {output.tsv}
+        """
+rule build_final_report:
+    input:
+        upstream="results/06_results/sorfs_final_report.tsv",
+        ms=rules.summarize_ms_evidence.output.tsv
+    output:
+        report="results/08_final/sorfs_final_report.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        mkdir -p results/08_final
+
+        python3 scripts/build_final_report.py \
+            {input.upstream} \
+            {input.ms} \
+            {output.report}
+        """

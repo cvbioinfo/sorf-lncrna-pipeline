@@ -1,55 +1,31 @@
-# Dados de entrada (grandes, publicos, ou especificos do dataset --
-# documentar no README como obter, nao versionar)
+# Dados de entrada externos
 data/input/reference/*
 data/input/ms_raw/*
 !data/input/reference/.gitkeep
 !data/input/ms_raw/.gitkeep
+!data/input/reference/README.md
+!data/input/ms_raw/README.md
 
-# Saidas do pipeline (regeneraveis a partir do Snakefile + dados de entrada)
+# Cache local dos downloads SRA
+data/cache/
+
+# Resultados regeneráveis
 results/
 
-# Ferramentas de terceiros baixadas/clonadas manualmente
+# Ferramentas de terceiros instaladas manualmente
 tools/MiPepid/
 tools/ThermoRawFileParser/
 
-# Cache e metadados internos do Snakemake
+# Metadados e ambientes materializados pelo Snakemake
 .snakemake/
 
-# Ambientes conda/micromamba materializados
-envs/*/
-
-# Arquivos temporarios do sistema
-*.log
-*.tmp
+# Python
 __pycache__/
 *.pyc
 
-# Configuracao local especifica de cada execucao (opcional -- descomente
-# se decidir versionar so um config.example.yaml e manter o real fora)
-# config.yaml
-*.fasta
-*.fastq
-*.bam
-*.tsv
-*.csv
-*.tar.gz
-*.fasta
-*.fastq
-*.bam
-*.tsv
-*.csv
-*.tar.gz
-*.fasta
-*.fastq
-*.bam
-*.tsv
-*.csv
-*.tar.gz
-*.raw
-*.fasta
-*.fastq
-*.bam
-*.tsv
-*.csv
-*.tar.gz
-*.raw
+# Temporários e logs
+*.log
+*.tmp
+
+# Metadados de download do Windows
+*:Zone.Identifier

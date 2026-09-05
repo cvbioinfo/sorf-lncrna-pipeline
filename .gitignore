@@ -4,6 +4,8 @@ data/input/reference/*
 data/input/ms_raw/*
 !data/input/reference/.gitkeep
 !data/input/ms_raw/.gitkeep
+!data/input/ms_raw/README.md
+!data/input/reference/README.md
 
 # Saidas do pipeline (regeneraveis a partir do Snakefile + dados de entrada)
 results/

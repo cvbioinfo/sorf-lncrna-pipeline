@@ -1,0 +1,10 @@
+##gff-version 3
+##sequence-region test_chr 1 3020
+test_chr	synthetic	gene	101	800	.	+	.	ID=gene-test-lnc1;gene_biotype=lncRNA
+test_chr	synthetic	lnc_RNA	101	800	.	+	.	ID=rna-test-lnc1;Parent=gene-test-lnc1
+test_chr	synthetic	exon	101	400	.	+	.	ID=exon-test-lnc1-1;Parent=rna-test-lnc1;gene=gene-test-lnc1
+test_chr	synthetic	exon	501	800	.	+	.	ID=exon-test-lnc1-2;Parent=rna-test-lnc1;gene=gene-test-lnc1
+test_chr	synthetic	gene	1301	1900	.	+	.	ID=gene-test-protein1;gene_biotype=protein_coding
+test_chr	synthetic	mRNA	1301	1900	.	+	.	ID=rna-test-protein1;Parent=gene-test-protein1
+test_chr	synthetic	exon	1301	1900	.	+	.	ID=exon-test-protein1-1;Parent=rna-test-protein1;gene=gene-test-protein1
+test_chr	synthetic	CDS	1351	1530	.	+	0	ID=cds-test-protein1;Parent=rna-test-protein1

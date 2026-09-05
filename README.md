@@ -112,6 +112,7 @@ O ThermoRawFileParser usa Mono instalado no sistema.
 ├── envs/
 ├── scripts/
 ├── tools/
+├── tests/
 ├── data/
 │   └── input/
 └── results/
@@ -119,6 +120,27 @@ O ThermoRawFileParser usa Mono instalado no sistema.
     ├── 06_results/
     ├── 07_ms_validation/
     └── 08_final/
+```
+
+## Smoke test do clone
+
+O repositório inclui uma referência sintética mínima em `tests/data/reference/` para verificar se um clone limpo consegue carregar a configuração e executar o pré-processamento básico da referência.
+
+Execute:
+
+```bash
+bash tests/run_smoke_test.sh
+```
+
+Esse teste **não** é um dataset biológico de exemplo e não valida o pipeline completo. Ele não executa MiPepid, RNA-seq ou MS.
+
+Os dados reais e as ferramentas de terceiros continuam externos ao repositório. Consulte:
+
+```text
+data/input/reference/README.md
+data/input/ms_raw/README.md
+tools/README.md
+tests/README.md
 ```
 
 ## Configuração básica

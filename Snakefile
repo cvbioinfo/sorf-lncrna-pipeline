@@ -1,5 +1,6 @@
 import os
 import math
+from snakemake.exceptions import WorkflowError
 
 configfile: "config.yaml"
 
@@ -8,6 +9,42 @@ BIOTIC_SAMPLES = config["rnaseq"]["biotic"]
 ABIOTIC_SAMPLES = config["rnaseq"]["abiotic"]
 ALL_SAMPLES = BIOTIC_SAMPLES + ABIOTIC_SAMPLES
 MS_FRACTIONS = config["ms_fractions"]
+
+
+def validate_required_references():
+    """Falha cedo, com mensagem legivel, quando referencias obrigatorias faltam."""
+    required = [
+        ("genome_fasta", "genoma FASTA"),
+        ("annotation_gff", "anotacao GFF/GFF3"),
+        ("proteome_fasta", "proteoma FASTA"),
+    ]
+
+    missing = []
+
+    for key, label in required:
+        path = config.get(key)
+
+        if not path:
+            missing.append((key, label, "<nao configurado>"))
+        elif not os.path.isfile(path):
+            missing.append((key, label, path))
+
+    if missing:
+        details = "\n".join(
+            f"  - {label} [{key}]: {path}"
+            for key, label, path in missing
+        )
+
+        raise WorkflowError(
+            "\nArquivos de referencia obrigatorios nao encontrados:\n"
+            f"{details}\n\n"
+            "Adicione/corrija esses caminhos no config.yaml.\n"
+            "Para validar apenas a estrutura de um clone limpo, execute:\n"
+            "  bash tests/run_smoke_test.sh\n"
+        )
+
+
+validate_required_references()
 
 # ==========================================
 # genomeSAindexNbases calculado dinamicamente
@@ -48,6 +85,8 @@ rule split_genome:
     output:
         fasta="results/00_reference/split_no_N/genome_split_no_N.fa",
         mapping="results/00_reference/split_no_N/coordinate_mapping.tsv"
+    conda:
+        "envs/bioinfo.yaml"
     params:
         out_dir="results/00_reference/split_no_N"
     shell:

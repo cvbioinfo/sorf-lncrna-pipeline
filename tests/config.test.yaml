@@ -1,0 +1,34 @@
+# Configuração mínima para smoke test da referência.
+# NÃO representa um experimento biológico real e não deve ser usada para análise.
+
+genome_fasta: "tests/data/reference/test_genome.fna"
+annotation_gff: "tests/data/reference/test_annotation.gff3"
+proteome_fasta: "tests/data/reference/test_protein.faa"
+
+min_aa_length: 3
+max_aa_length: 100
+
+tpm_threshold: 1.0
+min_libraries: 1
+
+treatment_specificity:
+  relaxed_min_treated: 2
+  strict_min_treated: 3
+  max_control: 0
+
+read_length: 100
+threads: 1
+sra_cache_dir: "tests/tmp/sra_cache"
+cleanup_sra: true
+
+# O smoke test não executa RNA-seq.
+rnaseq:
+  biotic: []
+  abiotic: []
+  metadata: {}
+
+# O smoke test não executa espectrometria de massas.
+ms_fractions: []
+ms_raw_files: {}
+
+ms_qvalue_threshold: 0.01

@@ -16,10 +16,40 @@ def main():
 
     parser.add_argument("upstream_report")
     parser.add_argument("ms_evidence")
+    parser.add_argument("genomic_context")
     parser.add_argument("output")
 
     args = parser.parse_args()
 
+    # ------------------------------------------------------------
+    # Carrega contexto genomico
+    # ------------------------------------------------------------
+
+    context_records = {}
+
+    with open(args.genomic_context, newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+
+        if "sorf_id" not in reader.fieldnames:
+            sys.exit(
+                "Erro: coluna sorf_id ausente na anotacao de contexto genomico"
+            )
+
+        context_fields = [
+            field
+            for field in reader.fieldnames
+            if field != "sorf_id"
+        ]
+
+        for row in reader:
+            sorf_id = row["sorf_id"]
+
+            if sorf_id in context_records:
+                sys.exit(
+                    f"Erro: sorf_id duplicado no contexto genomico: {sorf_id}"
+                )
+
+            context_records[sorf_id] = row
     # ------------------------------------------------------------
     # Carrega evidencia MS
     # ------------------------------------------------------------
@@ -71,6 +101,7 @@ def main():
 
         output_fields = (
             upstream_fields
+            + context_fields
             + derived_fields
             + ms_fields
         )
@@ -96,7 +127,10 @@ def main():
 
             for row in reader:
                 sorf_id = row["sorf_id"]
-
+                if sorf_id not in context_records:
+                    sys.exit(
+                        f"Erro: sORF sem contexto genomico: {sorf_id}"
+                    )
                 if sorf_id in seen:
                     sys.exit(
                         f"Erro: sorf_id duplicado no relatorio upstream: "
@@ -145,7 +179,10 @@ def main():
                 )
 
                 combined = dict(row)
+                context = context_records[sorf_id]
 
+                for field in context_fields:
+                    combined[field] = context[field]
                 combined["ms_evidence_present_q05"] = yes_no(
                     evidence_present
                 )

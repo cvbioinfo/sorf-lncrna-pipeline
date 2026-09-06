@@ -1,6 +1,6 @@
 # Validação por Espectrometria de Massas
 
-Este documento descreve em detalhe a etapa proteômica do `sorf-lncrna-pipeline`, incluindo conversão RAW → mzML, parâmetros do Comet, testabilidade dos sORFs, Percolator e interpretação das classes de evidência.
+Este documento descreve em detalhe a etapa proteômica do `sorf-lncrna-pipeline`, que atualmente suporta análise restrita a lncRNAs ou genome-wide, incluindo conversão RAW → mzML, parâmetros do Comet, testabilidade dos sORFs, Percolator e interpretação das classes de evidência.
 
 ---
 
@@ -28,6 +28,31 @@ Uma filtragem anterior baseada em `strict` ou `relaxed` teria removido os dois m
 
 ---
 
+## Escopo dos candidatos usados na validação por MS
+
+A validação por espectrometria de massas usa os candidatos que chegam ao conjunto final definido pelo workflow. O BED operacional é:
+
+```text
+results/03_consensus/sorfs_candidates.bed
+```
+
+O conteúdo desse arquivo depende de `analysis_scope`:
+
+- `lncrna`: restringe os candidatos a regiões associadas a lncRNAs;
+- `genome`: mantém os candidatos genome-wide após os filtros básicos do MiPepid.
+
+No modo genome-wide, os sORFs podem ocorrer em genes `protein_coding`, lncRNAs, outros RNAs, pseudogenes ou regiões intergênicas. O contexto é registrado em:
+
+```text
+results/03_consensus/sorfs_genomic_context.tsv
+```
+
+e é propagado para o relatório final.
+
+Essa ampliação de escopo aumenta a importância da distinção entre peptídeos exclusivos de um sORF, peptídeos compartilhados entre sORFs e peptídeos compartilhados com proteínas canônicas. Essas situações continuam separadas pelas classes de evidência MS do pipeline.
+
+---
+
 ## 2. Tradução das sORFs
 
 Script:
@@ -40,7 +65,7 @@ Inputs principais:
 
 ```text
 results/06_results/sorfs_final_report.tsv
-results/03_consensus/sorfs_final_lncrna.bed
+results/03_consensus/sorfs_candidates.bed
 genoma de referência
 ```
 

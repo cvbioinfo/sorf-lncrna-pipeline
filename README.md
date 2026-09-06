@@ -1,6 +1,6 @@
-# sORF-lncRNA Pipeline
+# sORF Pipeline
 
-Pipeline em Snakemake para predição de sORFs em lncRNAs, integração com RNA-seq e avaliação por espectrometria de massas.
+Pipeline em Snakemake para predição de sORFs em escala genômica ou restrita a lncRNAs, integração com RNA-seq, anotação de contexto genômico e avaliação por espectrometria de massas.
 
 Desenvolvido e testado em *Theobroma cacao*, com configuração centralizada em `config.yaml`.
 
@@ -23,10 +23,14 @@ Genoma + GFF3
     ├─ MiPepid senso + reverso complementar
     ├─ conversão de coordenadas
     ├─ filtro por comprimento
-    └─ interseção com lnc_RNA
+    └─ seleção do escopo de análise
+       ├─ analysis_scope = "lncrna": restringe a lncRNAs
+       └─ analysis_scope = "genome": mantém todos os candidatos
             │
             ▼
       sORFs candidatas
+            │
+            └─ anotação de contexto genômico
             │
             ├───────────────┐
             ▼               ▼
@@ -112,7 +116,6 @@ O ThermoRawFileParser usa Mono instalado no sistema.
 ├── envs/
 ├── scripts/
 ├── tools/
-├── tests/
 ├── data/
 │   └── input/
 └── results/
@@ -120,27 +123,6 @@ O ThermoRawFileParser usa Mono instalado no sistema.
     ├── 06_results/
     ├── 07_ms_validation/
     └── 08_final/
-```
-
-## Smoke test do clone
-
-O repositório inclui uma referência sintética mínima em `tests/data/reference/` para verificar se um clone limpo consegue carregar a configuração e executar o pré-processamento básico da referência.
-
-Execute:
-
-```bash
-bash tests/run_smoke_test.sh
-```
-
-Esse teste **não** é um dataset biológico de exemplo e não valida o pipeline completo. Ele não executa MiPepid, RNA-seq ou MS.
-
-Os dados reais e as ferramentas de terceiros continuam externos ao repositório. Consulte:
-
-```text
-data/input/reference/README.md
-data/input/ms_raw/README.md
-tools/README.md
-tests/README.md
 ```
 
 ## Configuração básica
@@ -172,6 +154,43 @@ treatment_specificity:
   strict_min_treated: 3
   max_control: 0
 ```
+
+## Escopo da análise
+
+O pipeline suporta dois modos definidos por `analysis_scope` em `config.yaml`.
+
+### `analysis_scope: "lncrna"`
+
+Mantém apenas candidatos que se sobrepõem, na mesma fita, a anotações compatíveis com lncRNA. Esse modo preserva o comportamento utilizado no piloto original.
+
+### `analysis_scope: "genome"`
+
+Mantém todos os candidatos classificados como `coding` pelo MiPepid que passam pelo filtro de comprimento, independentemente de sua associação com lncRNAs.
+
+Nos dois modos, o arquivo operacional consumido pelas etapas downstream é:
+
+```text
+results/03_consensus/sorfs_candidates.bed
+```
+
+No modo genome-wide, a anotação de referência não exclui candidatos. Ela é usada para descrever o contexto genômico de cada sORF.
+
+A tabela de contexto é:
+
+```text
+results/03_consensus/sorfs_genomic_context.tsv
+```
+
+Ela inclui:
+
+- `genomic_context`;
+- `same_strand_contexts`;
+- `overlap_feature_types`;
+- `overlap_gene_ids`;
+- `antisense_overlap`;
+- `antisense_contexts`.
+
+As principais classes de contexto são `protein_coding`, `lncRNA`, `pseudogene`, `other_ncRNA`, `other_genic`, `intergenic` e `mixed`. Sobreposições na fita oposta são registradas separadamente e não alteram automaticamente a classificação principal.
 
 ## RNA-seq
 
@@ -364,27 +383,24 @@ snakemake --use-conda --cores 1 -n -p
 Execução:
 
 ```bash
-snakemake \
-    --use-conda \
-    --cores 4 \
-    --resources sra_download=1 \
-    -p
+snakemake --use-conda --cores 4 -p
 ```
 
 Alvo final:
 
 ```bash
-snakemake \
-    --use-conda \
-    --cores 4 \
-    --resources sra_download=1 \
-    -p \
-    results/08_final/sorfs_final_report.tsv
+snakemake --use-conda --cores 4 -p     results/08_final/sorfs_final_report.tsv
 ```
 
 ## Principais outputs
 
 ```text
+results/03_consensus/sorfs_candidates.bed
+    candidatos após seleção do escopo
+
+results/03_consensus/sorfs_genomic_context.tsv
+    contexto genômico dos candidatos
+
 results/06_results/sorfs_final_report.tsv
     relatório transcriptômico
 
@@ -408,7 +424,7 @@ results/08_final/sorfs_final_report.tsv
 
 - TPM não substitui análise estatística de expressão diferencial.
 - `strict`, `relaxed` e `other` são categorias operacionais.
-- A identificação de lncRNAs depende da anotação de referência.
+- A classificação do contexto genômico depende da qualidade e da nomenclatura da anotação de referência. No modo `lncrna`, a anotação também determina quais candidatos são mantidos.
 - Ausência de evidência MS não demonstra ausência de tradução.
 - `not_testable` deve ser separado de `no_ms_evidence`.
 - Peptídeos compartilhados entre sORFs não resolvem uma candidata individual.
@@ -438,14 +454,3 @@ Principal produto:
 ```text
 results/08_final/sorfs_final_report.tsv
 ```
-
-
-## Proveniência dos dados
-
-A origem das referências, bibliotecas RNA-seq e dados de espectrometria de massas utilizados no piloto está documentada em:
-
-`docs/DATA_PROVENANCE.md`
-
-O snapshot dos metadados ENA dos 12 runs utilizados está em:
-
-`docs/rnaseq_provenance.tsv`

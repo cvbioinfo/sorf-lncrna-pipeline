@@ -10,6 +10,14 @@ ABIOTIC_SAMPLES = config["rnaseq"]["abiotic"]
 ALL_SAMPLES = BIOTIC_SAMPLES + ABIOTIC_SAMPLES
 MS_FRACTIONS = config["ms_fractions"]
 
+ANALYSIS_SCOPE = config.get("analysis_scope", "lncrna")
+
+if ANALYSIS_SCOPE not in {"lncrna", "genome"}:
+    raise WorkflowError(
+        f'analysis_scope invalido: "{ANALYSIS_SCOPE}". '
+        'Use "lncrna" ou "genome".'
+    )
+
 
 def validate_required_references():
     """Falha cedo, com mensagem legivel, quando referencias obrigatorias faltam."""
@@ -171,22 +179,59 @@ rule filter_sorfs_length:
             --classification coding
         """
 
-rule filter_lncrna:
+rule select_analysis_scope:
     input:
         bed=rules.filter_sorfs_length.output.bed,
         gff=config["annotation_gff"]
     output:
-        bed="results/03_consensus/sorfs_final_lncrna.bed"
+        bed="results/03_consensus/sorfs_candidates.bed"
     conda: "envs/bioinfo.yaml"
     params:
+        scope=ANALYSIS_SCOPE,
         temp_gff=temp("results/03_consensus/temp_lncrna.gff3")
     shell:
         """
-        awk -F'\\t' '$3 == "lnc_RNA"' {input.gff} > {params.temp_gff}
-        bedtools intersect -a {input.bed} -b {params.temp_gff} -s -wa -u > {output.bed}
+        if [ "{params.scope}" = "lncrna" ]; then
+            echo "Analysis scope: lncRNA"
+
+            awk -F'\t' '
+                $0 !~ /^#/ && (
+                    $3 == "lnc_RNA" ||
+                    $3 == "lncRNA" ||
+                    $9 ~ /(^|;)gene_biotype=lncRNA(;|$)/ ||
+                    $9 ~ /(^|;)transcript_biotype=lncRNA(;|$)/
+                )
+            ' {input.gff} > {params.temp_gff}
+
+            bedtools intersect                 -a {input.bed}                 -b {params.temp_gff}                 -s -wa -u                 > {output.bed}
+
+        elif [ "{params.scope}" = "genome" ]; then
+            echo "Analysis scope: genome-wide"
+
+            cp {input.bed} {output.bed}
+
+        else
+            echo "ERRO: analysis_scope invalido: {params.scope}" >&2
+            exit 1
+        fi
+
         rm -f {params.temp_gff}
         """
-
+rule annotate_genomic_context:
+    input:
+        bed=rules.select_analysis_scope.output.bed,
+        gff=config["annotation_gff"]
+    output:
+        tsv="results/03_consensus/sorfs_genomic_context.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        python3 scripts/annotate_genomic_context.py \
+            --bed {input.bed} \
+            --gff {input.gff} \
+            --output {output.tsv}
+        """
 # ==========================================
 # MODULO 3: TRANSCRIPTOMICA
 # ==========================================
@@ -303,7 +348,7 @@ rule download_and_align_rnaseq:
 
 rule bed_to_saf:
     input:
-        bed=rules.filter_lncrna.output.bed
+        bed=rules.select_analysis_scope.output.bed
     output:
         saf="results/05_quantification/sorfs.saf"
     shell:
@@ -431,11 +476,11 @@ rule intersect_conditions:
 rule translate_sorfs:
     input:
         report=rules.intersect_conditions.output.report,
-        # usa o BED ja filtrado por lncRNA+fita (menor e mais rapido),
+        # usa o BED de candidatos definido pelo analysis_scope,
         # nao o BED bruto de convert_mipepid_coords -- os sorf_id sao os
         # mesmos, entao o resultado e identico, mas ler 55 mil linhas em
         # vez de 12,7 milhoes evita trabalho desnecessario.
-        bed=rules.filter_lncrna.output.bed,
+        bed=rules.select_analysis_scope.output.bed,
         fasta=config["genome_fasta"]
     output:
         faa="results/07_ms_validation/sorfs_translated.faa"
@@ -602,7 +647,8 @@ rule summarize_ms_evidence:
 rule build_final_report:
     input:
         upstream="results/06_results/sorfs_final_report.tsv",
-        ms=rules.summarize_ms_evidence.output.tsv
+        ms=rules.summarize_ms_evidence.output.tsv,
+        context=rules.annotate_genomic_context.output.tsv
     output:
         report="results/08_final/sorfs_final_report.tsv"
     conda:
@@ -614,5 +660,6 @@ rule build_final_report:
         python3 scripts/build_final_report.py \
             {input.upstream} \
             {input.ms} \
+            {input.context} \
             {output.report}
         """

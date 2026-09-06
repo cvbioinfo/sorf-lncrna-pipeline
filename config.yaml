@@ -11,6 +11,9 @@ proteome_fasta: "data/input/reference/protein.faa"
 min_aa_length: 3
 max_aa_length: 100
 
+# Escopo dos candidatos: "lncrna" ou "genome"
+analysis_scope: "lncrna"
+
 # Limiar usado para considerar uma biblioteca como expressa.
 tpm_threshold: 1.0
 

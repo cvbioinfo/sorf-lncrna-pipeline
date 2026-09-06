@@ -1,0 +1,4 @@
+test_chr	150	180	test_sorf_lncrna	0.99	+	coding	30	frag1	0	30
+test_chr	1400	1430	test_sorf_protein	0.99	+	coding	30	frag2	0	30
+test_chr	1400	1430	test_sorf_antisense	0.99	-	coding	30	frag3	0	30
+test_chr	2400	2430	test_sorf_intergenic	0.99	+	coding	30	frag4	0	30

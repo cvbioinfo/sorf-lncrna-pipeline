@@ -1,6 +1,6 @@
 # sORF Pipeline
 
-Pipeline em Snakemake para predição de sORFs em escala genômica ou restrita a lncRNAs, integração com RNA-seq, anotação de contexto genômico e avaliação por espectrometria de massas.
+Pipeline em Snakemake para predição de sORFs em escala genômica ou restrita a lncRNAs, integração com RNA-seq, anotação de contexto genômico e validação opcional por espectrometria de massas.
 
 Desenvolvido e testado em *Theobroma cacao*, com configuração centralizada em `config.yaml`.
 
@@ -10,9 +10,9 @@ O workflow integra:
 
 1. predição computacional de sORFs;
 2. evidência transcriptômica por RNA-seq;
-3. evidência proteômica por espectrometria de massas.
+3. evidência proteômica opcional por espectrometria de massas.
 
-A classificação de RNA-seq é usada para interpretação, mas **não exclui candidatas da proteômica**. Todas as sORFs mantidas após a etapa transcriptômica são traduzidas e avaliadas por MS.
+O pipeline pode terminar após a etapa de RNA-seq (`enable_ms: false`) ou seguir para validação proteômica (`enable_ms: true`). Quando MS está habilitado, a classificação de RNA-seq é usada para interpretação, mas **não exclui candidatas da proteômica**: todas as sORFs mantidas após a etapa transcriptômica são traduzidas e avaliadas por MS.
 
 ## Visão geral
 
@@ -44,33 +44,41 @@ Genoma + GFF3
         strict / relaxed / other
                    │
                    ▼
-         tradução de todas as sORFs
+       relatório final de RNA-seq
+       sorfs_rnaseq_report.tsv
                    │
-          ┌────────┴─────────┐
-          ▼                  ▼
-   testabilidade por MS   banco target
-                          sORF_ + CANONICAL_
-          │                   │
-          │                   ▼
-          │                 Comet
-          │                   │
-          │                   ▼
-          │              Crux make-pin
-          │                   │
-          │                   ▼
-          │                Percolator
-          └──────────┬────────┘
-                     ▼
-           evidência MS por sORF
-                     │
-                     ▼
-          relatório final integrado
+             enable_ms ?
+              /      \
+           false      true
+             │          │
+             │          ▼
+             │   tradução das sORFs
+             │          │
+             │   ┌──────┴──────────┐
+             │   ▼                 ▼
+             │ testabilidade    banco target
+             │ por MS           sORF_ + CANONICAL_
+             │                     │
+             │                     ▼
+             │                   Comet
+             │                     │
+             │                     ▼
+             │                Crux make-pin
+             │                     │
+             │                     ▼
+             │                  Percolator
+             │          └──────────┬──────────┘
+             │                     ▼
+             │           evidência MS por sORF
+             │                     │
+             └─────────────────────┴──► relatório integrado
 ```
 
-Principal output:
+Outputs finais, conforme a configuração:
 
 ```text
-results/08_final/sorfs_final_report.tsv
+enable_ms: false → results/06_results/sorfs_rnaseq_report.tsv
+enable_ms: true  → results/08_final/sorfs_final_report.tsv
 ```
 
 ## Requisitos
@@ -87,9 +95,11 @@ Ferramentas principais:
 - samtools
 - bedtools
 - MiPepid
+
+Quando `enable_ms: true`, também são necessários:
+
 - Comet
-- Crux Toolkit
-- Percolator
+- Crux Toolkit / Percolator
 - ThermoRawFileParser
 - Mono
 
@@ -102,7 +112,7 @@ envs/
 └── ms.yaml
 ```
 
-O ThermoRawFileParser usa Mono instalado no sistema.
+O ThermoRawFileParser usa Mono instalado no sistema e só é necessário quando a etapa de MS está habilitada.
 
 ## Estrutura
 
@@ -127,21 +137,28 @@ O ThermoRawFileParser usa Mono instalado no sistema.
 
 ## Configuração básica
 
-Referências:
+Referências básicas:
 
 ```yaml
 genome_fasta: "data/input/reference/genoma.fna"
 annotation_gff: "data/input/reference/annotation.gff3"
+```
+
+O proteoma canônico só é obrigatório quando `enable_ms: true`:
+
+```yaml
 proteome_fasta: "data/input/reference/protein.faa"
 ```
 
 Parâmetros principais:
 
 ```yaml
+analysis_scope: "genome"
 min_aa_length: 3
 max_aa_length: 100
 tpm_threshold: 1.0
-min_libraries: 1
+min_libraries: 3
+enable_ms: false
 read_length: 150
 threads: 4
 ```
@@ -202,6 +219,10 @@ Fluxo:
 SRA → FASTQ → STAR → featureCounts → TPM
 ```
 
+No modo `analysis_scope: "genome"`, os sORFs podem se sobrepor extensamente. Por isso, a quantificação principal usa `featureCounts -O --fraction`: fragmentos que sobrepõem múltiplos sORFs têm sua contribuição dividida entre as features compatíveis, evitando inflação artificial das contagens. No modo `lncrna`, o workflow preserva o comportamento histórico com `-O`.
+
+As contagens fracionárias são preservadas durante o merge das bibliotecas e o cálculo de TPM é feito com valores `float`. As etapas de merge e TPM operam em streaming para limitar o uso de memória em análises genome-wide com milhões de candidatos.
+
 Categorias:
 
 ```text
@@ -216,15 +237,39 @@ other
 
 `other` não significa ausência de expressão.
 
-Output:
+Outputs:
 
 ```text
 results/06_results/sorfs_final_report.tsv
+    tabela transcriptômica intermediária
+
+results/06_results/sorfs_rnaseq_report.tsv
+    relatório final de RNA-seq com contexto genômico
 ```
 
-No conjunto piloto, 22.462 sORFs foram mantidas.
+Com `min_libraries: 3`, um sORF precisa apresentar TPM >= 1 em pelo menos três bibliotecas do grupo para permanecer no conjunto robusto. `min_libraries: 1` pode ser usado como configuração exploratória, por exemplo em testes.
 
 ## Espectrometria de massas
+
+A etapa de MS é opcional e controlada por:
+
+```yaml
+enable_ms: false
+```
+
+Com `enable_ms: false`, o workflow termina em:
+
+```text
+results/06_results/sorfs_rnaseq_report.tsv
+```
+
+Para executar também a validação proteômica:
+
+```yaml
+enable_ms: true
+```
+
+Nesse modo, `proteome_fasta`, `ms_fractions` e `ms_raw_files` também precisam estar configurados.
 
 As frações são configuradas assim:
 
@@ -374,22 +419,35 @@ O relatório preserva todas as 22.462 sORFs e reúne RNA-seq, padrão de tratame
 
 ## Execução
 
-Dry-run:
+Dry-run do alvo configurado:
 
 ```bash
 snakemake --use-conda --cores 1 -n -p
 ```
 
-Execução:
+Execução do alvo configurado:
 
 ```bash
-snakemake --use-conda --cores 4 -p
+snakemake --use-conda --cores 4 --resources sra_download=1 -p
 ```
 
-Alvo final:
+Com `enable_ms: false`, `rule all` termina em:
+
+```text
+results/06_results/sorfs_rnaseq_report.tsv
+```
+
+Com `enable_ms: true`, `rule all` termina em:
+
+```text
+results/08_final/sorfs_final_report.tsv
+```
+
+Também é possível solicitar explicitamente apenas o relatório de RNA-seq:
 
 ```bash
-snakemake --use-conda --cores 4 -p     results/08_final/sorfs_final_report.tsv
+snakemake --use-conda --cores 4 --resources sra_download=1 -p \
+  results/06_results/sorfs_rnaseq_report.tsv
 ```
 
 ## Principais outputs
@@ -402,7 +460,10 @@ results/03_consensus/sorfs_genomic_context.tsv
     contexto genômico dos candidatos
 
 results/06_results/sorfs_final_report.tsv
-    relatório transcriptômico
+    tabela transcriptômica intermediária
+
+results/06_results/sorfs_rnaseq_report.tsv
+    relatório final de RNA-seq com contexto genômico
 
 results/07_ms_validation/sorfs_translated.faa
     sORFs traduzidas
@@ -441,15 +502,37 @@ docs/MS_VALIDATION.md
 
 ## Estado atual
 
-O workflow foi testado com:
+### Execução genome-wide de RNA-seq
+
+Com `analysis_scope: "genome"`, `tpm_threshold: 1.0` e `min_libraries: 3`, o workflow foi executado com 12 bibliotecas de RNA-seq de *Theobroma cacao*.
 
 ```text
-12 bibliotecas de RNA-seq
-2 frações de espectrometria de massas
-22.462 sORFs no relatório final
+7.270.398  candidatos após MiPepid + filtro de comprimento
+250.365    sORFs com suporte transcriptômico robusto
 ```
 
-Principal produto:
+Distribuição do contexto genômico entre as 250.365 sORFs:
+
+```text
+protein_coding   132.110
+intergenic       116.315
+lncRNA             1.038
+pseudogene           733
+mixed                140
+other_ncRNA           29
+```
+
+Considerando também contextos `mixed`, 1.121 sORFs do conjunto robusto apresentam associação com lncRNA na mesma fita.
+
+O produto final desse modo, quando `enable_ms: false`, é:
+
+```text
+results/06_results/sorfs_rnaseq_report.tsv
+```
+
+### Piloto original com espectrometria de massas
+
+A validação proteômica original foi executada com 22.462 sORFs transcriptomicamente suportadas e duas frações de MS. Os resultados proteômicos descritos acima correspondem a esse conjunto piloto. Com `enable_ms: true`, o produto final integrado é:
 
 ```text
 results/08_final/sorfs_final_report.tsv

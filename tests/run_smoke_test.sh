@@ -30,7 +30,10 @@ echo "[3/4] Validando sintaxe dos scripts basicos..."
 python3 -m py_compile \
     scripts/split_genome_by_gaps.py \
     scripts/generate_revcomp_fasta.py \
-    scripts/convert_mipepid_coords.py
+    scripts/convert_mipepid_coords.py \
+    scripts/build_rnaseq_report.py \
+    scripts/compute_tpm_and_filter_streaming.py \
+    scripts/merge_counts.py
 echo "[4/4] Validando anotacao de contexto genomico..."
 
 TMP_CONTEXT="$(mktemp)"

@@ -10,7 +10,7 @@ max_aa_length: 100
 
 # Smoke test: escopo genome-wide
 analysis_scope: "genome"
-
+enable_ms: false
 tpm_threshold: 1.0
 min_libraries: 1
 

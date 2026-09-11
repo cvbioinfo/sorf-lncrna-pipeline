@@ -8,7 +8,22 @@ configfile: "config.yaml"
 BIOTIC_SAMPLES = config["rnaseq"]["biotic"]
 ABIOTIC_SAMPLES = config["rnaseq"]["abiotic"]
 ALL_SAMPLES = BIOTIC_SAMPLES + ABIOTIC_SAMPLES
-MS_FRACTIONS = config["ms_fractions"]
+ENABLE_MS = config.get("enable_ms", False)
+
+if ENABLE_MS:
+    MS_FRACTIONS = config.get("ms_fractions", [])
+
+    if not MS_FRACTIONS:
+        raise WorkflowError(
+            'enable_ms: true, mas "ms_fractions" nao foi configurado.'
+        )
+
+    if not config.get("ms_raw_files"):
+        raise WorkflowError(
+            'enable_ms: true, mas "ms_raw_files" nao foi configurado.'
+        )
+else:
+    MS_FRACTIONS = []
 
 ANALYSIS_SCOPE = config.get("analysis_scope", "lncrna")
 
@@ -24,8 +39,12 @@ def validate_required_references():
     required = [
         ("genome_fasta", "genoma FASTA"),
         ("annotation_gff", "anotacao GFF/GFF3"),
-        ("proteome_fasta", "proteoma FASTA"),
     ]
+
+    if ENABLE_MS:
+        required.append(
+            ("proteome_fasta", "proteoma FASTA")
+        )
 
     missing = []
 
@@ -80,9 +99,13 @@ SJDB_OVERHANG = config["read_length"] - 1
 # ==========================================
 # REGRA ALVO (TARGET)
 # ==========================================
+if ENABLE_MS:
+    FINAL_TARGET = "results/08_final/sorfs_final_report.tsv"
+else:
+    FINAL_TARGET = "results/06_results/sorfs_rnaseq_report.tsv"
 rule all:
     input:
-        "results/08_final/sorfs_final_report.tsv"
+        FINAL_TARGET
 
 # ==========================================
 # MODULO 1: REFERENCIA
@@ -361,27 +384,43 @@ rule featurecounts_sample:
         saf=rules.bed_to_saf.output.saf
     output:
         counts="results/05_quantification/per_sample/{sample}_counts.txt"
-    conda: "envs/bioinfo.yaml"
+    conda:
+        "envs/bioinfo.yaml"
     params:
         threads=config.get("threads", 4),
-        strandedness=config["featurecounts_strandedness"]
+        strandedness=config["featurecounts_strandedness"],
+        overlap_flags="-O --fraction" if ANALYSIS_SCOPE == "genome" else "-O"
     shell:
         """
         LAYOUT=$(cat {input.layout})
+
         if [ "$LAYOUT" = "paired" ]; then
             PFLAG="-p --countReadPairs"
         else
             PFLAG=""
         fi
 
-        # strandedness configuravel:
+        # strandedness:
         # 0 = unstranded
         # 1 = stranded
         # 2 = reversely stranded
-        # O piloto de cacau foi validado com 0.
-        # -O: necessario porque sORFs candidatas podem se sobrepor.
-        featureCounts -F SAF -a {input.saf} -o {output.counts} \
-            -s {params.strandedness} -O $PFLAG -T {params.threads} {input.bam}
+        #
+        # genome:
+        #   -O --fraction
+        #   reads sobrepostos a multiplas sORFs sao divididos entre elas.
+        #
+        # lncrna:
+        #   -O
+        #   preserva o comportamento historico do pipeline.
+        featureCounts \
+            -F SAF \
+            -a {input.saf} \
+            -o {output.counts} \
+            -s {params.strandedness} \
+            {params.overlap_flags} \
+            $PFLAG \
+            -T {params.threads} \
+            {input.bam}
         """
 
 rule featurecounts_biotic:
@@ -470,6 +509,21 @@ rule intersect_conditions:
             {params.strict_min_treated} \
             {params.max_control}
         """
+rule build_rnaseq_report:
+    input:
+        rnaseq="results/06_results/sorfs_final_report.tsv",
+        context="results/03_consensus/sorfs_genomic_context.tsv"
+    output:
+        report="results/06_results/sorfs_rnaseq_report.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        python3 scripts/build_rnaseq_report.py \
+            {input.rnaseq} \
+            {input.context} \
+            {output.report}
+        """
 # ==========================================
 # MODULO 4: PROTEOGENOMICA
 # ==========================================
@@ -504,7 +558,7 @@ rule assess_ms_testability:
 rule build_target_db:
     input:
         sorfs=rules.translate_sorfs.output.faa,
-        canonical=config["proteome_fasta"]
+        canonical=lambda wc: config["proteome_fasta"]
     output:
         db="results/07_ms_validation/target_database.fasta",
         report="results/07_ms_validation/collision_report.tsv"

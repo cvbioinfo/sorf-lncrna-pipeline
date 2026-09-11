@@ -24,7 +24,21 @@ import argparse
 def get_sample_names(header_line):
     header = header_line.rstrip("\n").split("\t")
     sample_paths = header[6:]
-    return [p.split("/")[-2] if "/" in p else p for p in sample_paths]
+
+    sample_names = []
+    suffix = "_Aligned.sortedByCoord.out.bam"
+
+    for path in sample_paths:
+        name = path.rsplit("/", 1)[-1]
+
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+        elif name.endswith(".bam"):
+            name = name[:-4]
+
+        sample_names.append(name)
+
+    return sample_names
 
 
 def pass1_compute_scaling_factors(counts_path, n_samples):
@@ -40,7 +54,7 @@ def pass1_compute_scaling_factors(counts_path, n_samples):
             counts = fields[6:]
             length_kb = length / 1000.0
             for i in range(n_samples):
-                rpk_sums[i] += int(counts[i]) / length_kb
+                rpk_sums[i] += float(counts[i]) / length_kb
 
     return [s / 1e6 for s in rpk_sums]
 
@@ -69,7 +83,7 @@ def pass2_compute_tpm_and_filter(counts_path, output_path, scaling_factors,
 
             tpm_values = []
             for i in range(n_samples):
-                rpk = int(counts[i]) / length_kb
+                rpk = float(counts[i]) / length_kb
                 tpm = rpk / scaling_factors[i] if scaling_factors[i] > 0 else 0.0
                 tpm_values.append(tpm)
 

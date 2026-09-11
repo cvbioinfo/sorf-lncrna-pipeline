@@ -13,8 +13,8 @@ data/cache/
 results/
 
 # Ferramentas de terceiros instaladas manualmente
-tools/MiPepid/
-tools/ThermoRawFileParser/
+tools/MiPepid
+tools/ThermoRawFileParser
 
 # Metadados e ambientes materializados pelo Snakemake
 .snakemake/
@@ -29,3 +29,7 @@ __pycache__/
 
 # Metadados de download do Windows
 *:Zone.Identifier
+
+# Third-party tools installed locally
+tools/MiPepid
+tools/ThermoRawFileParser

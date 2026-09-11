@@ -8,7 +8,30 @@ configfile: "config.yaml"
 BIOTIC_SAMPLES = config["rnaseq"]["biotic"]
 ABIOTIC_SAMPLES = config["rnaseq"]["abiotic"]
 ALL_SAMPLES = BIOTIC_SAMPLES + ABIOTIC_SAMPLES
-MS_FRACTIONS = config["ms_fractions"]
+ENABLE_MS = config.get("enable_ms", False)
+
+if ENABLE_MS:
+    MS_FRACTIONS = config.get("ms_fractions", [])
+
+    if not MS_FRACTIONS:
+        raise WorkflowError(
+            'enable_ms: true, mas "ms_fractions" nao foi configurado.'
+        )
+
+    if not config.get("ms_raw_files"):
+        raise WorkflowError(
+            'enable_ms: true, mas "ms_raw_files" nao foi configurado.'
+        )
+else:
+    MS_FRACTIONS = []
+
+ANALYSIS_SCOPE = config.get("analysis_scope", "lncrna")
+
+if ANALYSIS_SCOPE not in {"lncrna", "genome"}:
+    raise WorkflowError(
+        f'analysis_scope invalido: "{ANALYSIS_SCOPE}". '
+        'Use "lncrna" ou "genome".'
+    )
 
 
 def validate_required_references():
@@ -16,8 +39,12 @@ def validate_required_references():
     required = [
         ("genome_fasta", "genoma FASTA"),
         ("annotation_gff", "anotacao GFF/GFF3"),
-        ("proteome_fasta", "proteoma FASTA"),
     ]
+
+    if ENABLE_MS:
+        required.append(
+            ("proteome_fasta", "proteoma FASTA")
+        )
 
     missing = []
 
@@ -72,9 +99,13 @@ SJDB_OVERHANG = config["read_length"] - 1
 # ==========================================
 # REGRA ALVO (TARGET)
 # ==========================================
+if ENABLE_MS:
+    FINAL_TARGET = "results/08_final/sorfs_final_report.tsv"
+else:
+    FINAL_TARGET = "results/06_results/sorfs_rnaseq_report.tsv"
 rule all:
     input:
-        "results/08_final/sorfs_final_report.tsv"
+        FINAL_TARGET
 
 # ==========================================
 # MODULO 1: REFERENCIA
@@ -171,22 +202,59 @@ rule filter_sorfs_length:
             --classification coding
         """
 
-rule filter_lncrna:
+rule select_analysis_scope:
     input:
         bed=rules.filter_sorfs_length.output.bed,
         gff=config["annotation_gff"]
     output:
-        bed="results/03_consensus/sorfs_final_lncrna.bed"
+        bed="results/03_consensus/sorfs_candidates.bed"
     conda: "envs/bioinfo.yaml"
     params:
+        scope=ANALYSIS_SCOPE,
         temp_gff=temp("results/03_consensus/temp_lncrna.gff3")
     shell:
         """
-        awk -F'\\t' '$3 == "lnc_RNA"' {input.gff} > {params.temp_gff}
-        bedtools intersect -a {input.bed} -b {params.temp_gff} -s -wa -u > {output.bed}
+        if [ "{params.scope}" = "lncrna" ]; then
+            echo "Analysis scope: lncRNA"
+
+            awk -F'\t' '
+                $0 !~ /^#/ && (
+                    $3 == "lnc_RNA" ||
+                    $3 == "lncRNA" ||
+                    $9 ~ /(^|;)gene_biotype=lncRNA(;|$)/ ||
+                    $9 ~ /(^|;)transcript_biotype=lncRNA(;|$)/
+                )
+            ' {input.gff} > {params.temp_gff}
+
+            bedtools intersect                 -a {input.bed}                 -b {params.temp_gff}                 -s -wa -u                 > {output.bed}
+
+        elif [ "{params.scope}" = "genome" ]; then
+            echo "Analysis scope: genome-wide"
+
+            cp {input.bed} {output.bed}
+
+        else
+            echo "ERRO: analysis_scope invalido: {params.scope}" >&2
+            exit 1
+        fi
+
         rm -f {params.temp_gff}
         """
-
+rule annotate_genomic_context:
+    input:
+        bed=rules.select_analysis_scope.output.bed,
+        gff=config["annotation_gff"]
+    output:
+        tsv="results/03_consensus/sorfs_genomic_context.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        python3 scripts/annotate_genomic_context.py \
+            --bed {input.bed} \
+            --gff {input.gff} \
+            --output {output.tsv}
+        """
 # ==========================================
 # MODULO 3: TRANSCRIPTOMICA
 # ==========================================
@@ -303,7 +371,7 @@ rule download_and_align_rnaseq:
 
 rule bed_to_saf:
     input:
-        bed=rules.filter_lncrna.output.bed
+        bed=rules.select_analysis_scope.output.bed
     output:
         saf="results/05_quantification/sorfs.saf"
     shell:
@@ -316,27 +384,43 @@ rule featurecounts_sample:
         saf=rules.bed_to_saf.output.saf
     output:
         counts="results/05_quantification/per_sample/{sample}_counts.txt"
-    conda: "envs/bioinfo.yaml"
+    conda:
+        "envs/bioinfo.yaml"
     params:
         threads=config.get("threads", 4),
-        strandedness=config["featurecounts_strandedness"]
+        strandedness=config["featurecounts_strandedness"],
+        overlap_flags="-O --fraction" if ANALYSIS_SCOPE == "genome" else "-O"
     shell:
         """
         LAYOUT=$(cat {input.layout})
+
         if [ "$LAYOUT" = "paired" ]; then
             PFLAG="-p --countReadPairs"
         else
             PFLAG=""
         fi
 
-        # strandedness configuravel:
+        # strandedness:
         # 0 = unstranded
         # 1 = stranded
         # 2 = reversely stranded
-        # O piloto de cacau foi validado com 0.
-        # -O: necessario porque sORFs candidatas podem se sobrepor.
-        featureCounts -F SAF -a {input.saf} -o {output.counts} \
-            -s {params.strandedness} -O $PFLAG -T {params.threads} {input.bam}
+        #
+        # genome:
+        #   -O --fraction
+        #   reads sobrepostos a multiplas sORFs sao divididos entre elas.
+        #
+        # lncrna:
+        #   -O
+        #   preserva o comportamento historico do pipeline.
+        featureCounts \
+            -F SAF \
+            -a {input.saf} \
+            -o {output.counts} \
+            -s {params.strandedness} \
+            {params.overlap_flags} \
+            $PFLAG \
+            -T {params.threads} \
+            {input.bam}
         """
 
 rule featurecounts_biotic:
@@ -425,17 +509,32 @@ rule intersect_conditions:
             {params.strict_min_treated} \
             {params.max_control}
         """
+rule build_rnaseq_report:
+    input:
+        rnaseq="results/06_results/sorfs_final_report.tsv",
+        context="results/03_consensus/sorfs_genomic_context.tsv"
+    output:
+        report="results/06_results/sorfs_rnaseq_report.tsv"
+    conda:
+        "envs/bioinfo.yaml"
+    shell:
+        """
+        python3 scripts/build_rnaseq_report.py \
+            {input.rnaseq} \
+            {input.context} \
+            {output.report}
+        """
 # ==========================================
 # MODULO 4: PROTEOGENOMICA
 # ==========================================
 rule translate_sorfs:
     input:
         report=rules.intersect_conditions.output.report,
-        # usa o BED ja filtrado por lncRNA+fita (menor e mais rapido),
+        # usa o BED de candidatos definido pelo analysis_scope,
         # nao o BED bruto de convert_mipepid_coords -- os sorf_id sao os
         # mesmos, entao o resultado e identico, mas ler 55 mil linhas em
         # vez de 12,7 milhoes evita trabalho desnecessario.
-        bed=rules.filter_lncrna.output.bed,
+        bed=rules.select_analysis_scope.output.bed,
         fasta=config["genome_fasta"]
     output:
         faa="results/07_ms_validation/sorfs_translated.faa"
@@ -459,7 +558,7 @@ rule assess_ms_testability:
 rule build_target_db:
     input:
         sorfs=rules.translate_sorfs.output.faa,
-        canonical=config["proteome_fasta"]
+        canonical=lambda wc: config["proteome_fasta"]
     output:
         db="results/07_ms_validation/target_database.fasta",
         report="results/07_ms_validation/collision_report.tsv"
@@ -602,7 +701,8 @@ rule summarize_ms_evidence:
 rule build_final_report:
     input:
         upstream="results/06_results/sorfs_final_report.tsv",
-        ms=rules.summarize_ms_evidence.output.tsv
+        ms=rules.summarize_ms_evidence.output.tsv,
+        context=rules.annotate_genomic_context.output.tsv
     output:
         report="results/08_final/sorfs_final_report.tsv"
     conda:
@@ -614,5 +714,6 @@ rule build_final_report:
         python3 scripts/build_final_report.py \
             {input.upstream} \
             {input.ms} \
+            {input.context} \
             {output.report}
         """

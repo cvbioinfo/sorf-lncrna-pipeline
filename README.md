@@ -15,8 +15,6 @@ min_libraries: 3
 enable_ms: true
 ```
 
-Não há mais classificação `strict / relaxed / other`. Esse esquema era uma regra de presença em tratado/controle e não um teste estatístico de expressão diferencial. Se expressão diferencial for necessária no futuro, ela deve ser implementada como módulo estatístico separado usando counts apropriados.
-
 ## Output principal
 
 O arquivo que deve ser aberto primeiro é sempre:

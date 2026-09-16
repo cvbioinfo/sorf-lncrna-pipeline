@@ -1,240 +1,161 @@
 #!/usr/bin/env python3
-
 import argparse
 import csv
-import sys
+import os
 
 
-def yes_no(value):
-    return "yes" if value else "no"
+def read_tsv(path, key='sorf_id'):
+    rows = {}
+    fields = []
+    if not path or not os.path.exists(path):
+        return rows, fields
+    with open(path, newline='') as f:
+        r = csv.DictReader(f, delimiter='\t')
+        fields = r.fieldnames or []
+        if key not in fields:
+            raise SystemExit(f'ERRO: coluna {key} ausente em {path}')
+        for row in r:
+            k = row[key]
+            if k in rows:
+                raise SystemExit(f'ERRO: {key} duplicado em {path}: {k}')
+            rows[k] = row
+    return rows, fields
+
+
+def read_bed(path):
+    rows = {}
+    with open(path) as f:
+        for line in f:
+            if not line.strip() or line.startswith('#'):
+                continue
+            x = line.rstrip('\n').split('\t')
+            if len(x) < 8:
+                continue
+            rows[x[3]] = {
+                'chrom': x[0],
+                'sorf_start_1based': str(int(x[1]) + 1),
+                'sorf_end_1based': x[2],
+                'strand': x[5],
+                'mipepid_probability': x[4],
+                'length_nt': x[7],
+                'mipepid_classification': x[6],
+                'fragment_id': x[8] if len(x) > 8 else 'NA',
+                'fragment_start_at': x[9] if len(x) > 9 else 'NA',
+                'fragment_end_at': x[10] if len(x) > 10 else 'NA',
+            }
+    return rows
+
+
+def read_fasta(path):
+    seqs = {}
+    h, chunks = None, []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith('>'):
+                if h is not None:
+                    seqs[h] = ''.join(chunks)
+                h = line[1:].split()[0]
+                chunks = []
+            else:
+                chunks.append(line)
+        if h is not None:
+            seqs[h] = ''.join(chunks)
+    return seqs
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Integra RNA-seq, testabilidade e evidencia MS dos sORFs"
-    )
+    ap = argparse.ArgumentParser(description='Constroi relatorio final enxuto e relatorio completo de auditoria.')
+    ap.add_argument('--rnaseq', required=True)
+    ap.add_argument('--context', required=True)
+    ap.add_argument('--bed', required=True)
+    ap.add_argument('--translated', required=True)
+    ap.add_argument('--ms-evidence', default='')
+    ap.add_argument('--main-output', required=True)
+    ap.add_argument('--full-output', required=True)
+    args = ap.parse_args()
 
-    parser.add_argument("upstream_report")
-    parser.add_argument("ms_evidence")
-    parser.add_argument("genomic_context")
-    parser.add_argument("output")
+    rnaseq, rnaseq_fields = read_tsv(args.rnaseq)
+    context, context_fields = read_tsv(args.context)
+    bed = read_bed(args.bed)
+    seqs = read_fasta(args.translated)
+    ms, ms_fields = read_tsv(args.ms_evidence) if args.ms_evidence and os.path.exists(args.ms_evidence) else ({}, [])
 
-    args = parser.parse_args()
+    main_fields = [
+        'sorf_id',
+        'chrom','sorf_start_1based','sorf_end_1based','strand',
+        'aa_length','micropeptide_sequence','mipepid_probability',
+        'genomic_context','overlap_gene_ids',
+        'rnaseq_support','n_libraries_biotic','mean_tpm_biotic','n_libraries_abiotic','mean_tpm_abiotic',
+        'ms_testable','ms_confidence','ms_specificity',
+        'best_ms_peptide_sequence','best_ms_peptide_qvalue','ms_cutoff_met','ms_fractions',
+        'peptide_genomic_start_1based','peptide_genomic_end_1based'
+    ]
 
-    # ------------------------------------------------------------
-    # Carrega contexto genomico
-    # ------------------------------------------------------------
+    bed_fields = ['chrom','sorf_start_1based','sorf_end_1based','strand','mipepid_probability',
+                  'length_nt','mipepid_classification','fragment_id','fragment_start_at','fragment_end_at']
+    derived = ['aa_length','micropeptide_sequence']
+    full_fields = []
+    for f in ['sorf_id'] + bed_fields + derived + rnaseq_fields + context_fields + ms_fields:
+        if f != 'sorf_id' or not full_fields:
+            if f not in full_fields:
+                full_fields.append(f)
 
-    context_records = {}
+    os.makedirs(os.path.dirname(args.main_output) or '.', exist_ok=True)
+    os.makedirs(os.path.dirname(args.full_output) or '.', exist_ok=True)
 
-    with open(args.genomic_context, newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+    missing_bed = missing_seq = 0
+    with open(args.main_output, 'w', newline='') as fm, open(args.full_output, 'w', newline='') as ff:
+        wm = csv.DictWriter(fm, delimiter='\t', fieldnames=main_fields, extrasaction='ignore')
+        wf = csv.DictWriter(ff, delimiter='\t', fieldnames=full_fields, extrasaction='ignore')
+        wm.writeheader(); wf.writeheader()
+        for sid, rr in rnaseq.items():
+            b = bed.get(sid, {})
+            c = context.get(sid, {})
+            seq = seqs.get(sid, '')
+            m = ms.get(sid)
+            if not b:
+                missing_bed += 1
+            if not seq:
+                missing_seq += 1
+            row = {'sorf_id': sid}
+            row.update(b)
+            row.update(rr)
+            row.update(c)
+            row['micropeptide_sequence'] = seq or 'NA'
+            row['aa_length'] = str(len(seq)) if seq else 'NA'
+            if m:
+                row.update(m)
+            else:
+                row.update({
+                    'ms_testable': 'not_run',
+                    'ms_confidence': 'not_run',
+                    'ms_specificity': 'not_run',
+                    'best_ms_peptide_sequence': 'NA',
+                    'best_ms_peptide_qvalue': 'NA',
+                    'ms_cutoff_met': 'not_run',
+                    'ms_fractions': 'NA',
+                    'peptide_genomic_start_1based': 'NA',
+                    'peptide_genomic_end_1based': 'NA',
+                })
+            wm.writerow({k: row.get(k, 'NA') for k in main_fields})
+            wf.writerow({k: row.get(k, 'NA') for k in full_fields})
 
-        if "sorf_id" not in reader.fieldnames:
-            sys.exit(
-                "Erro: coluna sorf_id ausente na anotacao de contexto genomico"
-            )
+    if missing_bed:
+        raise SystemExit(f'ERRO: {missing_bed} sORFs RNA-seq sem coordenadas no BED')
+    if missing_seq:
+        raise SystemExit(f'ERRO: {missing_seq} sORFs RNA-seq sem sequencia traduzida; regenere sorfs_translated.faa')
+    if ms and set(ms) != set(rnaseq):
+        extra = len(set(ms) - set(rnaseq))
+        missing = len(set(rnaseq) - set(ms))
+        if extra or missing:
+            raise SystemExit(f'ERRO: inconsistencia RNA/MS: {missing} sem MS record; {extra} extras no MS')
 
-        context_fields = [
-            field
-            for field in reader.fieldnames
-            if field != "sorf_id"
-        ]
+    print(f'sORFs no relatorio final: {len(rnaseq)}')
+    print(f'Principal: {args.main_output}')
+    print(f'Completo: {args.full_output}')
 
-        for row in reader:
-            sorf_id = row["sorf_id"]
-
-            if sorf_id in context_records:
-                sys.exit(
-                    f"Erro: sorf_id duplicado no contexto genomico: {sorf_id}"
-                )
-
-            context_records[sorf_id] = row
-    # ------------------------------------------------------------
-    # Carrega evidencia MS
-    # ------------------------------------------------------------
-
-    ms_records = {}
-
-    with open(args.ms_evidence, newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-
-        if "sorf_id" not in reader.fieldnames:
-            sys.exit("Erro: coluna sorf_id ausente no relatorio MS")
-
-        ms_fields = [
-            field
-            for field in reader.fieldnames
-            if field != "sorf_id"
-        ]
-
-        for row in reader:
-            sorf_id = row["sorf_id"]
-
-            if sorf_id in ms_records:
-                sys.exit(
-                    f"Erro: sorf_id duplicado no relatorio MS: {sorf_id}"
-                )
-
-            ms_records[sorf_id] = row
-
-    # ------------------------------------------------------------
-    # Le relatorio upstream
-    # ------------------------------------------------------------
-
-    with open(args.upstream_report, newline="") as fin:
-        reader = csv.DictReader(fin, delimiter="\t")
-
-        if "sorf_id" not in reader.fieldnames:
-            sys.exit(
-                "Erro: coluna sorf_id ausente em "
-                f"{args.upstream_report}"
-            )
-
-        upstream_fields = reader.fieldnames
-
-        derived_fields = [
-            "ms_evidence_present_q05",
-            "ms_unique_support_q01",
-            "ms_unique_support_q05",
-        ]
-
-        output_fields = (
-            upstream_fields
-            + context_fields
-            + derived_fields
-            + ms_fields
-        )
-
-        n_rows = 0
-        seen = set()
-
-        class_counts = {}
-        n_evidence = 0
-        n_unique_q01 = 0
-        n_unique_q05 = 0
-        n_not_testable = 0
-
-        with open(args.output, "w", newline="") as fout:
-            writer = csv.DictWriter(
-                fout,
-                delimiter="\t",
-                fieldnames=output_fields,
-                extrasaction="ignore",
-            )
-
-            writer.writeheader()
-
-            for row in reader:
-                sorf_id = row["sorf_id"]
-                if sorf_id not in context_records:
-                    sys.exit(
-                        f"Erro: sORF sem contexto genomico: {sorf_id}"
-                    )
-                if sorf_id in seen:
-                    sys.exit(
-                        f"Erro: sorf_id duplicado no relatorio upstream: "
-                        f"{sorf_id}"
-                    )
-
-                seen.add(sorf_id)
-
-                if sorf_id not in ms_records:
-                    sys.exit(
-                        f"Erro: sORF sem registro de evidencia MS: "
-                        f"{sorf_id}"
-                    )
-
-                ms = ms_records[sorf_id]
-                evidence_class = ms["ms_evidence_class"]
-
-                evidence_present = evidence_class not in {
-                    "no_ms_evidence",
-                    "not_testable",
-                }
-
-                unique_q01 = (
-                    evidence_class == "rigorous_unique"
-                )
-
-                unique_q05 = evidence_class in {
-                    "rigorous_unique",
-                    "exploratory_unique",
-                }
-
-                if evidence_present:
-                    n_evidence += 1
-
-                if unique_q01:
-                    n_unique_q01 += 1
-
-                if unique_q05:
-                    n_unique_q05 += 1
-
-                if evidence_class == "not_testable":
-                    n_not_testable += 1
-
-                class_counts[evidence_class] = (
-                    class_counts.get(evidence_class, 0) + 1
-                )
-
-                combined = dict(row)
-                context = context_records[sorf_id]
-
-                for field in context_fields:
-                    combined[field] = context[field]
-                combined["ms_evidence_present_q05"] = yes_no(
-                    evidence_present
-                )
-
-                combined["ms_unique_support_q01"] = yes_no(
-                    unique_q01
-                )
-
-                combined["ms_unique_support_q05"] = yes_no(
-                    unique_q05
-                )
-
-                for field in ms_fields:
-                    combined[field] = ms[field]
-
-                writer.writerow(combined)
-                n_rows += 1
-
-    # ------------------------------------------------------------
-    # Consistencia entre os dois relatorios
-    # ------------------------------------------------------------
-
-    extra_ms = set(ms_records) - seen
-
-    if extra_ms:
-        sys.exit(
-            f"Erro: {len(extra_ms)} sORFs existem no relatorio MS "
-            "mas nao no relatorio upstream"
-        )
-
-    print(f"sORFs no relatorio final: {n_rows}")
-
-    print("\nClasses de evidencia MS:")
-    for key in [
-        "rigorous_unique",
-        "rigorous_shared_sorf",
-        "exploratory_unique",
-        "exploratory_shared_sorf",
-        "shared_with_canonical",
-        "no_ms_evidence",
-        "not_testable",
-    ]:
-        print(f"  {key}: {class_counts.get(key, 0)}")
-
-    print("\nResumo:")
-    print(f"  qualquer evidencia MS q<=0.05: {n_evidence}")
-    print(f"  suporte unico rigoroso q<=0.01: {n_unique_q01}")
-    print(f"  suporte unico ate q<=0.05: {n_unique_q05}")
-    print(f"  nao testaveis por MS: {n_not_testable}")
-
-    print(f"\nSaida: {args.output}")
-
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

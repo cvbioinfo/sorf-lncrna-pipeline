@@ -14,11 +14,6 @@ enable_ms: false
 tpm_threshold: 1.0
 min_libraries: 1
 
-treatment_specificity:
-  relaxed_min_treated: 2
-  strict_min_treated: 3
-  max_control: 0
-
 read_length: 100
 threads: 1
 sra_cache_dir: "tests/tmp/sra_cache"
@@ -33,3 +28,5 @@ rnaseq:
 # O smoke test não executa espectrometria de massas.
 ms_fractions: []
 ms_raw_files: {}
+
+expected_assembly: ""

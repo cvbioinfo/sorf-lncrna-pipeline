@@ -33,3 +33,4 @@ __pycache__/
 # Third-party tools installed locally
 tools/MiPepid
 tools/ThermoRawFileParser
+.pipeline_revision_backup/

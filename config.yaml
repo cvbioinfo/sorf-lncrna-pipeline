@@ -5,6 +5,8 @@
 # 1. Referencia
 genome_fasta: "data/input/reference/genoma.fna"
 annotation_gff: "data/input/reference/annotation.gff3"
+expected_assembly: "Criollo_cocoa_genome_V2"
+
 proteome_fasta: "data/input/reference/protein.faa"
 
 # 2. Parametros de Filtro
@@ -21,7 +23,7 @@ tpm_threshold: 1.0
 # A especificidade por tratamento e avaliada separadamente abaixo.
 min_libraries: 3
 #Ativar ou desativar busca em dados de MS (true/false)
-enable_ms: false
+enable_ms: true
 # Criterios de especificidade por tratamento.
 #
 # strict:
@@ -33,14 +35,8 @@ enable_ms: false
 #   <= 0 bibliotecas controle expressas
 #
 # Com 3 replicas tratadas, os casos strict sao classificados primeiro.
-treatment_specificity:
-  relaxed_min_treated: 2
-  strict_min_treated: 3
-  max_control: 0
-
-# 3. Parametros de alinhamento (STAR)
 read_length: 150  # comprimento do read; sjdbOverhang = read_length - 1
-threads: 4
+threads: 6
 sra_cache_dir: "data/cache/sra"
 cleanup_sra: true
 
@@ -118,10 +114,14 @@ featurecounts_strandedness: 0
 ms_fractions:
   - "fracao_1"
   - "fracao_2"
+  - "fracao_3"
+  - "fracao_4"
 
 ms_raw_files:
   fracao_1: "data/input/ms_raw/Watersolublefraction.raw"
   fracao_2: "data/input/ms_raw/Saltsolublefraction.raw"
+  fracao_3: "data/input/ms_raw/Fractionafterbufferextraction.raw"
+  fracao_4: "data/input/ms_raw/Unfractionatedsample.raw"
 
 # Threshold de q-value para o filtro final do Percolator.
 # 0.01 = criterio rigoroso (padrao cientifico pre-registrado)

@@ -103,16 +103,43 @@ if ENABLE_MS:
     FINAL_TARGET = "results/08_final/sorfs_final_report.tsv"
 else:
     FINAL_TARGET = "results/06_results/sorfs_rnaseq_report.tsv"
+FINAL_TARGETS_V2 = [
+    "results/08_final/sorfs_final.tsv",
+    "results/08_final/sorfs_final_full.tsv",
+]
+if ENABLE_MS:
+    FINAL_TARGETS_V2.extend([
+        "results/08_final/ms_peptides.tsv",
+        "results/08_final/rigorous_unique.tsv",
+        "results/08_final/exploratory_unique.tsv",
+    ])
+
 rule all:
     input:
-        FINAL_TARGET
+        FINAL_TARGETS_V2
+rule validate_reference_v2:
+    input:
+        fasta=config["genome_fasta"],
+        gff=config["annotation_gff"]
+    output:
+        ok="results/00_reference/reference_validation.ok"
+    params:
+        expected=config.get("expected_assembly", ""),
+        proteome=(config.get("proteome_fasta", "") if ENABLE_MS else "")
+    shell:
+        r"""
+        python3 scripts/validate_reference.py \
+            --fasta {input.fasta} \
+            --gff {input.gff} \
+            --proteome "{params.proteome}" \
+            --expected-assembly "{params.expected}" \
+            --output {output.ok}
+        """
 
-# ==========================================
-# MODULO 1: REFERENCIA
-# ==========================================
 rule split_genome:
     input:
-        fasta=config["genome_fasta"]
+        fasta=config["genome_fasta"],
+        validation=ancient(rules.validate_reference_v2.output.ok)
     output:
         fasta="results/00_reference/split_no_N/genome_split_no_N.fa",
         mapping="results/00_reference/split_no_N/coordinate_mapping.tsv"
@@ -134,9 +161,21 @@ rule revcomp_genome:
 # ==========================================
 # MODULO 2: PREDICAO E FILTRAGEM
 # ==========================================
+rule validate_mipepid_environment_v2:
+    output:
+        ok="results/00_reference/mipepid_environment_sklearn_0.19.1.ok"
+    conda: "envs/mipepid.yaml"
+    shell:
+        r"""
+        python3 scripts/check_mipepid_environment.py
+        mkdir -p results/00_reference
+        printf 'scikit-learn\t0.19.1\n' > {output.ok}
+        """
+
 rule run_mipepid_sense:
     input:
-        fasta=rules.split_genome.output.fasta
+        fasta=rules.split_genome.output.fasta,
+        envcheck=rules.validate_mipepid_environment_v2.output.ok,
     output:
         csv="results/01_prediction/mipepid/mipepid_sense.csv"
     conda: "envs/mipepid.yaml"
@@ -151,6 +190,7 @@ rule run_mipepid_sense:
         # e falha com FileNotFoundError. Os caminhos de entrada/saida
         # precisam virar absolutos ANTES do cd, senao quebram depois.
         """
+        python3 scripts/check_mipepid_environment.py
         IN_ABS=$(readlink -f {input.fasta})
         OUT_ABS=$(readlink -f {output.csv})
         cd tools/MiPepid
@@ -159,12 +199,14 @@ rule run_mipepid_sense:
 
 rule run_mipepid_revcomp:
     input:
-        fasta=rules.revcomp_genome.output.revcomp
+        fasta=rules.revcomp_genome.output.revcomp,
+        envcheck=rules.validate_mipepid_environment_v2.output.ok,
     output:
         csv="results/01_prediction/mipepid/mipepid_revcomp.csv"
     conda: "envs/mipepid.yaml"
     shell:
         """
+        python3 scripts/check_mipepid_environment.py
         IN_ABS=$(readlink -f {input.fasta})
         OUT_ABS=$(readlink -f {output.csv})
         cd tools/MiPepid
@@ -261,7 +303,8 @@ rule annotate_genomic_context:
 rule star_index:
     input:
         fasta=config["genome_fasta"],
-        gff=config["annotation_gff"]
+        gff=config["annotation_gff"],
+        validation=ancient(rules.validate_reference_v2.output.ok)
     output:
         directory("results/00_reference/star_index")
     conda: "envs/bioinfo.yaml"
@@ -320,7 +363,7 @@ rule download_and_align_rnaseq:
         # rodamos fasterq-dump sozinho, sempre precedido de prefetch.
         prefetch {wildcards.sample} -O {params.sra_cache_dir}
 
-        # --split-files, segundo a doc oficial do sra-tools:
+        # split-3 (default do fasterq-dump), segundo a documentacao oficial:
         #   - spots com 2 reads (paired-end) -> SAMPLE_1.fastq + SAMPLE_2.fastq
         #   - reads sem par (single-end)      -> SAMPLE.fastq (SEM sufixo)
         # Deteccao automatica: roda o download, depois checa qual dos dois
@@ -332,7 +375,7 @@ rule download_and_align_rnaseq:
         # do sra-tools) -- baixa sempre o accession completo, sem opcao de
         # subsample nativo.
         fasterq-dump {params.sra_cache_dir}/{wildcards.sample}/{wildcards.sample}.sra \
-            --split-files -O {params.fastq_dir}
+            -O {params.fastq_dir}
 
         R1={params.fastq_dir}{wildcards.sample}_1.fastq
         R2={params.fastq_dir}{wildcards.sample}_2.fastq
@@ -467,69 +510,21 @@ rule compute_tpm_abiotic:
         "python3 scripts/compute_tpm_and_filter_streaming.py {input.counts} {output.tsv} "
         "--tpm-threshold {params.tpm} --min-libraries {params.libs}"
 
-rule intersect_conditions:
+rule combine_rnaseq_support:
     input:
         biotic=rules.compute_tpm_biotic.output.tsv,
         abiotic=rules.compute_tpm_abiotic.output.tsv
     output:
-        report="results/06_results/sorfs_final_report.tsv"
+        report="results/06_results/sorfs_rnaseq_support.tsv"
     params:
-        biotic_control=lambda wc: ",".join(
-            sample for sample in BIOTIC_SAMPLES
-            if config["rnaseq"]["metadata"][sample]["treatment"] == "control"
-        ),
-        biotic_treated=lambda wc: ",".join(
-            sample for sample in BIOTIC_SAMPLES
-            if config["rnaseq"]["metadata"][sample]["treatment"] == "treated"
-        ),
-        abiotic_control=lambda wc: ",".join(
-            sample for sample in ABIOTIC_SAMPLES
-            if config["rnaseq"]["metadata"][sample]["treatment"] == "control"
-        ),
-        abiotic_treated=lambda wc: ",".join(
-            sample for sample in ABIOTIC_SAMPLES
-            if config["rnaseq"]["metadata"][sample]["treatment"] == "treated"
-        ),
-        tpm=config["tpm_threshold"],
-        relaxed_min_treated=config["treatment_specificity"]["relaxed_min_treated"],
-        strict_min_treated=config["treatment_specificity"]["strict_min_treated"],
-        max_control=config["treatment_specificity"]["max_control"]
+        tpm=config["tpm_threshold"]
     shell:
-        """
-        python3 scripts/intersect_biotic_abiotic.py \
-            {input.biotic} \
-            {input.abiotic} \
-            {output.report} \
-            "{params.biotic_control}" \
-            "{params.biotic_treated}" \
-            "{params.abiotic_control}" \
-            "{params.abiotic_treated}" \
-            {params.tpm} \
-            {params.relaxed_min_treated} \
-            {params.strict_min_treated} \
-            {params.max_control}
-        """
-rule build_rnaseq_report:
-    input:
-        rnaseq="results/06_results/sorfs_final_report.tsv",
-        context="results/03_consensus/sorfs_genomic_context.tsv"
-    output:
-        report="results/06_results/sorfs_rnaseq_report.tsv"
-    conda:
-        "envs/bioinfo.yaml"
-    shell:
-        """
-        python3 scripts/build_rnaseq_report.py \
-            {input.rnaseq} \
-            {input.context} \
-            {output.report}
-        """
-# ==========================================
-# MODULO 4: PROTEOGENOMICA
-# ==========================================
+        "python3 scripts/combine_rnaseq_support.py {input.biotic} {input.abiotic} {output.report} "
+        "--tpm-threshold {params.tpm}"
+
 rule translate_sorfs:
     input:
-        report=rules.intersect_conditions.output.report,
+        report=rules.combine_rnaseq_support.output.report,
         # usa o BED de candidatos definido pelo analysis_scope,
         # nao o BED bruto de convert_mipepid_coords -- os sorf_id sao os
         # mesmos, entao o resultado e identico, mas ler 55 mil linhas em
@@ -681,39 +676,93 @@ rule run_percolator:
         "crux percolator --overwrite T --decoy-prefix DECOY_ "
         "--output-dir {params.outdir} {input.pin}"
 
-rule summarize_ms_evidence:
-    input:
-        testability=rules.assess_ms_testability.output.tsv,
-        peptides=rules.run_percolator.output.targets,
-        psms=rules.run_percolator.output.psms
-    output:
-        tsv="results/07_ms_validation/sorfs_ms_evidence.tsv"
-    conda:
-        "envs/bioinfo.yaml"
-    shell:
-        """
-        python3 scripts/summarize_ms_evidence.py \
-            {input.testability} \
-            {input.peptides} \
-            {input.psms} \
-            {output.tsv}
-        """
-rule build_final_report:
-    input:
-        upstream="results/06_results/sorfs_final_report.tsv",
-        ms=rules.summarize_ms_evidence.output.tsv,
-        context=rules.annotate_genomic_context.output.tsv
-    output:
-        report="results/08_final/sorfs_final_report.tsv"
-    conda:
-        "envs/bioinfo.yaml"
-    shell:
-        """
-        mkdir -p results/08_final
+# >>> PIPELINE_REVISION_V2 >>>
+# Relatorios finais v2. O produto principal e sempre sorfs_final.tsv.
+# Com MS habilitado, o workflow tambem exporta a tabela peptidica completa e
+# os subconjuntos unique rigoroso/exploratorio.
 
-        python3 scripts/build_final_report.py \
-            {input.upstream} \
-            {input.ms} \
-            {input.context} \
-            {output.report}
-        """
+if ENABLE_MS:
+    rule summarize_ms_evidence_v2:
+        input:
+            testability="results/07_ms_validation/sorfs_ms_testability.tsv",
+            peptides="results/07_ms_validation/percolator/percolator.target.peptides.txt",
+            psms="results/07_ms_validation/percolator/percolator.target.psms.txt",
+            translated="results/07_ms_validation/sorfs_translated.faa",
+            bed="results/03_consensus/sorfs_candidates.bed"
+        output:
+            evidence="results/07_ms_validation/sorfs_ms_evidence_v2.tsv",
+            peptides="results/08_final/ms_peptides.tsv"
+        params:
+            fractions=",".join(config.get("ms_fractions", []))
+        shell:
+            r"""
+            mkdir -p results/08_final
+            python3 scripts/summarize_ms_evidence.py \
+                {input.testability} {input.peptides} {input.psms} \
+                {input.translated} {input.bed} \
+                {output.evidence} {output.peptides} \
+                --fractions "{params.fractions}"
+            """
+
+    rule build_final_report_v2:
+        input:
+            rnaseq="results/06_results/sorfs_rnaseq_support.tsv",
+            context="results/03_consensus/sorfs_genomic_context.tsv",
+            bed="results/03_consensus/sorfs_candidates.bed",
+            translated="results/07_ms_validation/sorfs_translated.faa",
+            ms="results/07_ms_validation/sorfs_ms_evidence_v2.tsv"
+        output:
+            main="results/08_final/sorfs_final.tsv",
+            full="results/08_final/sorfs_final_full.tsv"
+        shell:
+            r"""
+            mkdir -p results/08_final
+            python3 scripts/build_final_report.py \
+                --rnaseq {input.rnaseq} --context {input.context} \
+                --bed {input.bed} --translated {input.translated} \
+                --ms-evidence {input.ms} \
+                --main-output {output.main} --full-output {output.full}
+            """
+
+    rule export_ms_priority_sets_v2:
+        input:
+            main=rules.build_final_report_v2.output.main
+        output:
+            rigorous="results/08_final/rigorous_unique.tsv",
+            exploratory="results/08_final/exploratory_unique.tsv"
+        shell:
+            r"""
+            python3 scripts/export_ms_priority_sets.py \
+                {input.main} {output.rigorous} {output.exploratory}
+            """
+else:
+    rule translate_sorfs_for_final_v2:
+        input:
+            report="results/06_results/sorfs_rnaseq_support.tsv",
+            bed="results/03_consensus/sorfs_candidates.bed",
+            fasta=config["genome_fasta"]
+        output:
+            faa="results/06_results/sorfs_translated.faa"
+        conda: "envs/bioinfo.yaml"
+        shell:
+            "python3 scripts/translate_validated_sorfs.py {input.report} {input.bed} {input.fasta} {output.faa}"
+
+    rule build_final_report_v2:
+        input:
+            rnaseq="results/06_results/sorfs_rnaseq_support.tsv",
+            context="results/03_consensus/sorfs_genomic_context.tsv",
+            bed="results/03_consensus/sorfs_candidates.bed",
+            translated="results/06_results/sorfs_translated.faa"
+        output:
+            main="results/08_final/sorfs_final.tsv",
+            full="results/08_final/sorfs_final_full.tsv"
+        shell:
+            r"""
+            mkdir -p results/08_final
+            python3 scripts/build_final_report.py \
+                --rnaseq {input.rnaseq} --context {input.context} \
+                --bed {input.bed} --translated {input.translated} \
+                --main-output {output.main} --full-output {output.full}
+            """
+
+# <<< PIPELINE_REVISION_V2 <<<

@@ -51,7 +51,7 @@ results/08_final/ms_peptides.tsv
 
 Uma linha por associação sORF-peptídeo com `peptide q-value <= 0.05`. Preserva sequência, sequência modificada, PEP, especificidade, proteínas associadas, PSMs, frações e coordenadas dentro da sORF/genoma.
 
-Os arquivos brutos do Percolator continuam preservados em `results/07_ms_validation/percolator/`.
+Os arquivos brutos do Percolator estão preservados em `results/07_ms_validation/percolator/`.
 
 ## Interpretação da evidência MS
 

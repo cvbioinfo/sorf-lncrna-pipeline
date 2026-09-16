@@ -17,8 +17,6 @@ enable_ms: true
 
 ## Output principal
 
-O arquivo que deve ser aberto primeiro é sempre:
-
 ```text
 results/08_final/sorfs_final.tsv
 ```
